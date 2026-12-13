@@ -1,0 +1,24 @@
+[project]
+name = "bharat-airlines-ml-service"
+version = "1.0.0"
+description = "Machine Learning Microservice for Bharat Airlines Research Simulator (Customer Choice, Route/Hub Scoring, Hotel Limits, Pricing Elasticity, Invoice Audit, Monte Carlo Risk)"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "numpy>=2.1.0",
+    "pandas>=2.2.0",
+    "scikit-learn>=1.5.2",
+    "xgboost>=2.1.1",
+    "torch>=2.5.0",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+]

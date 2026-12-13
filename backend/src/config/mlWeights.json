@@ -1,0 +1,98 @@
+{
+  "metrics": {
+    "customer_choice": {
+      "logistic_regression_accuracy": 0.7828,
+      "logistic_regression_f1": 0.808,
+      "pytorch_mlp_accuracy": 0.8182,
+      "pytorch_mlp_f1": 0.84,
+      "samples_trained": 1404,
+      "samples_tested": 396,
+      "provenance": "SIMULATED_SYNTHETIC_CHOICE_BENCHMARK"
+    },
+    "route_hub_scorer": {
+      "xgboost_mae_lf_pct": 3.71,
+      "xgboost_r2": 0.8946,
+      "samples_trained": 720
+    },
+    "dynamic_pricing": {
+      "ridge_mae_multiplier": 0.0433,
+      "ridge_r2": 0.8834
+    },
+    "invoice_auditor": {
+      "model": "IsolationForest",
+      "training_invoices": 300
+    }
+  },
+  "customer_choice": {
+    "segments": [
+      "CORPORATE",
+      "FAMILY",
+      "MIGRANT_WORKER",
+      "SENIOR",
+      "STUDENT",
+      "TOURIST"
+    ],
+    "numeric_features": [
+      "fare_ratio",
+      "service_diff",
+      "abs_time_diff_min",
+      "loyalty_score",
+      "celebration_perk"
+    ],
+    "scaler_mean": [
+      1.050683,
+      0.083131,
+      44.263316,
+      0.46108,
+      0.100427
+    ],
+    "scaler_scale": [
+      0.231897,
+      0.514848,
+      26.145219,
+      0.19202,
+      0.300569
+    ],
+    "coef": [
+      0.101192,
+      0.269467,
+      -0.340018,
+      0.378304,
+      -0.319208,
+      0.29603,
+      -1.899273,
+      1.151817,
+      -0.217146,
+      0.444227,
+      0.751728
+    ],
+    "intercept": 0.497969
+  },
+  "dynamic_pricing": {
+    "features": [
+      "days_to_dep",
+      "curr_lf",
+      "holiday_flag",
+      "comp_ratio"
+    ],
+    "scaler_mean": [
+      45.802305,
+      56.521826,
+      0.28125,
+      1.040654
+    ],
+    "scaler_scale": [
+      25.967701,
+      23.05484,
+      0.449609,
+      0.174216
+    ],
+    "coef": [
+      -0.037105,
+      0.126245,
+      0.060378,
+      -0.046232
+    ],
+    "intercept": 1.250382
+  }
+}

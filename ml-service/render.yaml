@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: bharat-airlines-ml-service
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health

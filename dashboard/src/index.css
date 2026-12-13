@@ -1,0 +1,127 @@
+@import "tailwindcss";
+@import "leaflet/dist/leaflet.css";
+
+:root {
+  --bh-primary: #47143D;
+  --bh-primary-hover: #350E2D;
+  --bh-primary-soft: #68245B;
+  --bh-accent: #C9A24B;
+  --bh-accent-hover: #B48D36;
+  --bh-bg: #F8F3E8;
+  --bh-surface: #FFFDF8;
+  --bh-surface-muted: #F1E9D7;
+  --bh-text: #2B0B24;
+  --bh-text-secondary: #5C2F53;
+  --bh-border: #E3D6BA;
+  --bh-border-gold: rgba(201, 162, 75, 0.48);
+  --bh-success: #2D6A4F;
+  --bh-warning: #9C6B19;
+  --bh-error: #8F2438;
+}
+
+.dark {
+  --bh-primary: #C9A24B;
+  --bh-primary-hover: #DFBD6C;
+  --bh-primary-soft: #752A67;
+  --bh-accent: #C9A24B;
+  --bh-accent-hover: #E5C675;
+  --bh-bg: #160513;
+  --bh-surface: #250A20;
+  --bh-surface-muted: #1E071A;
+  --bh-text: #F8F3E8;
+  --bh-text-secondary: #E4D3BF;
+  --bh-border: #57214C;
+  --bh-border-gold: rgba(201, 162, 75, 0.42);
+  --bh-success: #58B987;
+  --bh-warning: #E8B954;
+  --bh-error: #EB6E82;
+}
+
+body {
+  background-color: var(--bh-bg);
+  background-image:
+    radial-gradient(at 10% 0%, rgba(201, 162, 75, 0.08) 0px, transparent 42%),
+    radial-gradient(at 90% 10%, rgba(71, 20, 61, 0.07) 0px, transparent 40%);
+  color: var(--bh-text);
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  transition: background-color 220ms ease, color 220ms ease;
+}
+
+.font-heading {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+}
+
+.font-devanagari {
+  font-family: 'Amita', 'Rozha One', serif;
+}
+
+.font-mono-code {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.bh-card {
+  background-color: var(--bh-surface);
+  border: 1px solid var(--bh-border-gold);
+  border-radius: 18px;
+  box-shadow: 0 10px 30px rgba(71, 20, 61, 0.09);
+}
+
+.bh-royal-banner {
+  background: radial-gradient(circle at 15% 20%, #5B1A4E 0%, #47143D 55%, #260920 100%);
+  color: #F8F3E8;
+  border: 1px solid rgba(201, 162, 75, 0.55);
+  border-radius: 20px;
+  box-shadow: 0 14px 36px rgba(43, 11, 36, 0.25);
+}
+
+.bh-btn-primary {
+  background: linear-gradient(135deg, #47143D 0%, #5D1C50 100%);
+  color: #FFFFFF;
+  border: 1px solid rgba(201, 162, 75, 0.6);
+  border-radius: 11px;
+  transition: all 180ms ease;
+}
+
+.bh-btn-primary:hover {
+  background: linear-gradient(135deg, #350E2D 0%, #47143D 100%);
+  box-shadow: 0 4px 18px rgba(201, 162, 75, 0.35);
+  border-color: #C9A24B;
+}
+
+.bh-btn-outline {
+  border: 1px solid #C9A24B;
+  color: var(--bh-text);
+  background: transparent;
+  border-radius: 11px;
+  transition: all 180ms ease;
+}
+
+.bh-btn-outline:hover {
+  background-color: rgba(201, 162, 75, 0.14);
+}
+
+input:not([type="checkbox"]):not([type="radio"]),
+select,
+textarea {
+  border-color: var(--bh-border-gold);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: #C9A24B;
+  box-shadow: 0 0 0 2px rgba(201, 162, 75, 0.22);
+}
+
+.leaflet-control-attribution {
+  background: rgba(29, 6, 25, 0.82) !important;
+  color: #E4D3BF !important;
+  font-size: 10px !important;
+}
+
+.leaflet-control-attribution a {
+  color: #C9A24B !important;
+}

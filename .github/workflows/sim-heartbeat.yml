@@ -1,0 +1,17 @@
+name: Bharat Airlines 24/7 Simulation Heartbeat
+
+on:
+  schedule:
+    # Free 5-minute cron trigger for 24/7 live airline flights, ML bookings, and AI agents on Vercel Hobby!
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  tick-airline-simulator:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Advance Bharat Airlines Simulation Clock
+        run: |
+          curl --fail --silent --show-error \
+            -X POST "${{ secrets.BHARAT_BACKEND_URL }}/api/v1/sim/cron-tick" \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}"

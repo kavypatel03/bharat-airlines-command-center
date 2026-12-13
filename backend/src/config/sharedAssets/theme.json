@@ -1,0 +1,90 @@
+{
+  "brandName": "Bharat Airlines",
+  "brandHindi": "भारत",
+  "tagline": "Connecting India to the World with Grace & Precision",
+  "version": "1.1.0",
+  "colors": {
+    "light": {
+      "primary": "#47143D",
+      "primaryHover": "#350E2D",
+      "primarySoft": "#68245B",
+      "accent": "#C9A24B",
+      "accentHover": "#B48D36",
+      "accentLight": "#E6CE8D",
+      "background": "#F8F3E8",
+      "surface": "#FFFDF8",
+      "surfaceElevated": "#FFFFFF",
+      "surfaceMuted": "#F1E9D7",
+      "textPrimary": "#2B0B24",
+      "textSecondary": "#5C2F53",
+      "textMuted": "#7D5275",
+      "textOnPrimary": "#FFFFFF",
+      "textOnAccent": "#2B0B24",
+      "border": "#E3D6BA",
+      "borderGold": "rgba(201, 162, 75, 0.48)",
+      "success": "#2D6A4F",
+      "successBg": "#EAF4EE",
+      "warning": "#9C6B19",
+      "warningBg": "#FBF3DE",
+      "error": "#8F2438",
+      "errorBg": "#FBECEF",
+      "info": "#47143D",
+      "infoBg": "#F4EAF2"
+    },
+    "dark": {
+      "primary": "#C9A24B",
+      "primaryHover": "#DFBD6C",
+      "primarySoft": "#752A67",
+      "accent": "#C9A24B",
+      "accentHover": "#E5C675",
+      "accentLight": "#8D6D26",
+      "background": "#1A0616",
+      "surface": "#280B22",
+      "surfaceElevated": "#36102E",
+      "surfaceMuted": "#21081C",
+      "textPrimary": "#F8F3E8",
+      "textSecondary": "#E4D3BF",
+      "textMuted": "#BA9BB4",
+      "textOnPrimary": "#22081D",
+      "textOnAccent": "#22081D",
+      "border": "#57214C",
+      "borderGold": "rgba(201, 162, 75, 0.40)",
+      "success": "#58B987",
+      "successBg": "rgba(45, 106, 79, 0.24)",
+      "warning": "#E8B954",
+      "warningBg": "rgba(156, 107, 25, 0.25)",
+      "error": "#EB6E82",
+      "errorBg": "rgba(143, 36, 56, 0.26)",
+      "info": "#E6BFE0",
+      "infoBg": "rgba(117, 42, 103, 0.28)"
+    }
+  },
+  "chartPalette": [
+    "#47143D",
+    "#C9A24B",
+    "#7D2C6D",
+    "#9E7B2F",
+    "#5C2F53",
+    "#D9BC75",
+    "#2D6A4F",
+    "#8F2438"
+  ],
+  "fonts": {
+    "googleFontsUrl": "https://fonts.googleapis.com/css2?family=Amita:wght@700&family=Cormorant+Garamond:wght@500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Rozha+One&display=swap",
+    "devanagari": "'Amita', 'Rozha One', serif",
+    "heading": "'Cormorant Garamond', Georgia, serif",
+    "body": "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif",
+    "mono": "'JetBrains Mono', ui-monospace, monospace"
+  },
+  "radii": {
+    "card": "16px",
+    "button": "10px",
+    "pill": "9999px",
+    "input": "10px"
+  },
+  "shadows": {
+    "card": "0 8px 28px rgba(71, 20, 61, 0.10)",
+    "cardHover": "0 14px 36px rgba(71, 20, 61, 0.16)",
+    "goldGlow": "0 0 24px rgba(201, 162, 75, 0.30)"
+  }
+}
