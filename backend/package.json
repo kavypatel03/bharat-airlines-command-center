@@ -2,7 +2,7 @@
   "name": "bharat-airlines-backend",
   "version": "1.0.0",
   "description": "Bharat Airlines Command Center & Simulator REST API, Simulation Engine & MongoDB Persistence",
-  "type": "module",
+  "type": "commonjs",
   "main": "dist/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",

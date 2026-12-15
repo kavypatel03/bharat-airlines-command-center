@@ -2,12 +2,8 @@ import dotenv from 'dotenv';
 import pino from 'pino';
 import path from 'path';
 import fs from 'node:fs';
-import { fileURLToPath } from 'url';
 
 dotenv.config();
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
 
 const externalShared = path.resolve(__dirname, '../../../shared');
 const bundledShared = path.resolve(__dirname, './sharedAssets');

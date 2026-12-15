@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { env } from '../config/env.js';
-import mlWeights from '../config/mlWeights.json' with { type: 'json' };
+import mlWeights from '../config/mlWeights.json';
 
 export const mlProxyRouter = Router();
 
