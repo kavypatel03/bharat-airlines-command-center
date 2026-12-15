@@ -10,8 +10,8 @@ export const AIRCRAFT_CATALOG = {
     baseMaintCostPerHrINR: 135000,
     cruiseSpeedKmh: 840,
     engineType: 'CFM LEAP-1A',
-    listPriceINR: 9200000000, // ₹920 Cr
-    monthlyLeaseINR: 31000000, // ₹3.1 Cr/mo
+    listPriceINR: 9200000000, // Internal assumption only; not a current OEM price or written lessor offer.
+    monthlyLeaseINR: 31000000, // Internal assumption only; not a current lessor offer.
     defaultLayout: {
       economy: {
         seats: 150,
@@ -65,8 +65,8 @@ export const AIRCRAFT_CATALOG = {
     baseMaintCostPerHrINR: 158000,
     cruiseSpeedKmh: 845,
     engineType: 'Pratt & Whitney GTF PW1133G',
-    listPriceINR: 11800000000,
-    monthlyLeaseINR: 39500000,
+    listPriceINR: 11800000000, // Internal assumption only; not a current OEM price or written lessor offer.
+    monthlyLeaseINR: 39500000, // Internal assumption only; not a current lessor offer.
     defaultLayout: {
       economy: {
         seats: 156,
@@ -120,8 +120,8 @@ export const AIRCRAFT_CATALOG = {
     baseMaintCostPerHrINR: 138000,
     cruiseSpeedKmh: 839,
     engineType: 'CFM LEAP-1B',
-    listPriceINR: 9500000000,
-    monthlyLeaseINR: 32000000,
+    listPriceINR: 9500000000, // Internal assumption only; not a current OEM price or written lessor offer.
+    monthlyLeaseINR: 32000000, // Internal assumption only; not a current lessor offer.
     defaultLayout: {
       economy: {
         seats: 144,
@@ -175,8 +175,8 @@ export const AIRCRAFT_CATALOG = {
     baseMaintCostPerHrINR: 345000,
     cruiseSpeedKmh: 903,
     engineType: 'GEnx-1B',
-    listPriceINR: 24800000000, // ₹2,480 Cr
-    monthlyLeaseINR: 82000000,
+    listPriceINR: 24800000000, // Internal assumption only; not a current OEM price or written lessor offer.
+    monthlyLeaseINR: 82000000, // Internal assumption only; not a current lessor offer.
     defaultLayout: {
       economy: {
         seats: 216,
@@ -230,8 +230,8 @@ export const AIRCRAFT_CATALOG = {
     baseMaintCostPerHrINR: 365000,
     cruiseSpeedKmh: 905,
     engineType: 'Rolls-Royce Trent XWB-84',
-    listPriceINR: 27400000000, // ₹2,740 Cr
-    monthlyLeaseINR: 89000000,
+    listPriceINR: 27400000000, // Internal assumption only; not a current OEM price or written lessor offer.
+    monthlyLeaseINR: 89000000, // Internal assumption only; not a current lessor offer.
     defaultLayout: {
       economy: {
         seats: 243,

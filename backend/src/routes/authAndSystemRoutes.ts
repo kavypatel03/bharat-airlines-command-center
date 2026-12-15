@@ -22,12 +22,16 @@ export const authAndSystemRouter = Router();
 // MD Command Center Login (or password-verified local login)
 authAndSystemRouter.post('/auth/md/login', async (req, res) => {
   const { email, password } = req.body as { email?: string; password?: string };
-  const user = await User.findOne({ email: (email ?? 'md@bharatairlines.in').toLowerCase(), role: 'MD' });
+  if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
+    res.status(400).json({ error: 'Email and password are required.' });
+    return;
+  }
+  const user = await User.findOne({ email: email.trim().toLowerCase(), role: 'MD' });
   if (!user) {
     res.status(401).json({ error: 'MD account not found' });
     return;
   }
-  const ok = await bcrypt.compare(password ?? 'Bharat@2026', user.passwordHash);
+  const ok = await bcrypt.compare(password, user.passwordHash);
   if (!ok) {
     res.status(401).json({ error: 'Invalid credentials' });
     return;

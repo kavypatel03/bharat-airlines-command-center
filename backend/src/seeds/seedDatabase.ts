@@ -18,9 +18,42 @@ import { SafetyLog, PassengerCareCase } from '../models/Operations.js';
 import { LegalCheckLog, BoardroomMeeting } from '../models/LegalAndAgent.js';
 import { AIRCRAFT_CATALOG, greatCircleKm, computeBlockTimeMin, computeWearMetrics } from '../engines/aviationMath.js';
 import { AGENT_SEED_ROSTER } from '../engines/aiOrchestratorEngine.js';
-import { logger } from '../config/env.js';
+import { env, logger } from '../config/env.js';
 
 export type SimulationSeedMode = 'SCRATCH' | 'BENCHMARK';
+
+const DEVELOPMENT_MD_PASSWORD = 'Bharat@2026';
+const MD_EMAIL = 'md@bharatairlines.in';
+
+function getProductionInitialMdPassword(): string {
+  const password = env.initialMdPassword;
+  if (!password || password.length < 16) {
+    throw new Error('Set MD_INITIAL_PASSWORD to a unique password of at least 16 characters before production initialization.');
+  }
+  return password;
+}
+
+async function ensureManagingDirectorAccount() {
+  const user = await User.findOne({ role: 'MD' });
+  if (user) {
+    if (env.nodeEnv === 'production' && (await bcrypt.compare(DEVELOPMENT_MD_PASSWORD, user.passwordHash))) {
+      user.passwordHash = await bcrypt.hash(getProductionInitialMdPassword(), 12);
+      await user.save();
+      logger.warn('Replaced the known development MD password with MD_INITIAL_PASSWORD.');
+    }
+    return;
+  }
+
+  const password = env.nodeEnv === 'production' ? getProductionInitialMdPassword() : DEVELOPMENT_MD_PASSWORD;
+  await User.create({
+    email: MD_EMAIL,
+    passwordHash: await bcrypt.hash(password, env.nodeEnv === 'production' ? 12 : 10),
+    fullName: 'Managing Director & CEO',
+    role: 'MD',
+    preferredLanguage: 'en',
+    homeCity: 'Delhi',
+  });
+}
 
 export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMode = 'SCRATCH') {
   const [existingState, latestLedgerEntry] = await Promise.all([
@@ -28,6 +61,7 @@ export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMod
     AuditLedger.findOne().sort({ entryNumber: -1 }).select('entryNumber').lean(),
   ]);
   if (existingState && !force) {
+    await ensureManagingDirectorAccount();
     await Promise.all(
       AGENT_SEED_ROSTER.map((agent) =>
         AiAgentProfile.updateOne(
@@ -1257,47 +1291,42 @@ export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMod
         ]
   );
 
-  // 12. Users (MD + Demo Customer + Corporate Manager)
-  const passwordHash = await bcrypt.hash('Bharat@2026', 10);
-  await User.insertMany([
-    {
-      email: 'md@bharatairlines.in',
-      passwordHash,
-      fullName: 'Managing Director & CEO',
-      role: 'MD',
-      preferredLanguage: 'en',
-      homeCity: 'Delhi',
-    },
-    {
-      email: 'aarav.demo@bharatairlines.in',
-      passwordHash,
-      fullName: 'Aarav Patel',
-      role: 'CUSTOMER',
-      phone: '+91 98250 11223',
-      preferredLanguage: 'en',
-      dateOfBirth: `1995${baseSimDate.slice(4)}`,
-      anniversaryDate: `2022${baseSimDate.slice(4)}`,
-      passportNumberDemo: 'Z4928172 (DEMO)',
-      passportDob: '1995-12-14',
-      homeCity: 'Rajkot',
-      segmentTag: 'FAMILY',
-      loyaltyTier: 'SWARNA',
-      loyaltyMiles: 24500,
-      consent: { partnerOffers: true, marketingEmails: true, birthdayAlerts: true, dataProcessingAccepted: true, consentedAt: new Date() },
-      isDemoAccount: true,
-    },
-    {
-      email: 'corp-admin@sahyadri.in',
-      passwordHash,
-      fullName: 'Rajesh Deshpande',
-      role: 'CORPORATE_ADMIN',
-      preferredLanguage: 'en',
-      corporateAccountId: corp._id,
-      homeCity: 'Pune',
-      segmentTag: 'CORPORATE',
-      consent: { partnerOffersConsent: false, partnerOffers: false, marketingEmails: true, birthdayAlerts: true, dataProcessingAccepted: true, consentedAt: new Date() },
-    },
-  ]);
+  // 12. Users (production seeds only the MD account; demo accounts are local/test only)
+  await ensureManagingDirectorAccount();
+  if (env.nodeEnv !== 'production') {
+    const passwordHash = await bcrypt.hash(DEVELOPMENT_MD_PASSWORD, 10);
+    await User.insertMany([
+      {
+        email: 'aarav.demo@bharatairlines.in',
+        passwordHash,
+        fullName: 'Aarav Patel',
+        role: 'CUSTOMER',
+        phone: '+91 98250 11223',
+        preferredLanguage: 'en',
+        dateOfBirth: `1995${baseSimDate.slice(4)}`,
+        anniversaryDate: `2022${baseSimDate.slice(4)}`,
+        passportNumberDemo: 'Z4928172 (DEMO)',
+        passportDob: '1995-12-14',
+        homeCity: 'Rajkot',
+        segmentTag: 'FAMILY',
+        loyaltyTier: 'SWARNA',
+        loyaltyMiles: 24500,
+        consent: { partnerOffers: true, marketingEmails: true, birthdayAlerts: true, dataProcessingAccepted: true, consentedAt: new Date() },
+        isDemoAccount: true,
+      },
+      {
+        email: 'corp-admin@sahyadri.in',
+        passwordHash,
+        fullName: 'Rajesh Deshpande',
+        role: 'CORPORATE_ADMIN',
+        preferredLanguage: 'en',
+        corporateAccountId: corp._id,
+        homeCity: 'Pune',
+        segmentTag: 'CORPORATE',
+        consent: { partnerOffers: false, marketingEmails: true, birthdayAlerts: true, dataProcessingAccepted: true, consentedAt: new Date() },
+      },
+    ]);
+  }
 
   // 13. Initial / Reset Immutable Ledger Entry
   const lastLedger = await AuditLedger.findOne().sort({ entryNumber: -1 }).lean();

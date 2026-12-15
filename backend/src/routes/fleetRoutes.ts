@@ -17,17 +17,19 @@ fleetRouter.get('/', async (_req, res) => {
     fleet,
     catalog: AIRCRAFT_CATALOG,
     vendorBenchmarks: {
+      evidenceStatus: 'UNVERIFIED_SCENARIO_ASSUMPTIONS',
+      note: 'These are internal comparison assumptions, not verified vendor bids, product endorsements, or measured passenger results.',
       seatVendors: [
-        { name: 'Recaro / Safran Flagship (Emirates/SIA Tier)', multiplier: 1.0, note: 'Benchmark cabin prestige' },
-        { name: 'Acro / Jamco Value Ergonomic (AI Interior Recommended)', multiplier: 0.72, note: '93% passenger comfort score at 28% lower CapEx' },
+        { name: 'Recaro / Safran reference tier', multiplier: 1.0, note: 'Reference label only; no supplier quote is connected' },
+        { name: 'Acro / Jamco reference tier', multiplier: 0.72, note: 'Internal scenario factor only; not a validated saving or comfort score' },
       ],
       ifeVendors: [
-        { name: 'Panasonic eX3 Flagship', multiplier: 1.0 },
-        { name: 'Safran RAVE / Thales AVANT Lite (AI Recommended)', multiplier: 0.68 },
+        { name: 'Panasonic eX3 reference tier', multiplier: 1.0 },
+        { name: 'Safran RAVE / Thales AVANT reference tier', multiplier: 0.68 },
       ],
       financingSources: [
-        { name: 'Export Credit / GIFT City IFSC Lease', ratePct: 6.8 },
-        { name: 'Standard Domestic Aviation Term Loan', ratePct: 10.4 },
+        { name: 'Export credit / IFSC planning assumption', ratePct: 6.8 },
+        { name: 'Domestic aviation term-loan planning assumption', ratePct: 10.4 },
       ],
     },
   });
@@ -51,7 +53,7 @@ fleetRouter.get('/:id', async (req, res) => {
   res.json({ aircraft, safetyLogs });
 });
 
-// AI Fleet Advisor + Emirates/SIA Interior Advisor + Type Rating Check + Itemized Invoice Preview
+// Planning estimate only; no supplier quote, purchase order, or real transaction is created here.
 fleetRouter.post('/advisor-quote', async (req, res) => {
   const {
     modelCode,
@@ -98,28 +100,38 @@ fleetRouter.post('/advisor-quote', async (req, res) => {
   const deliveryINR = 28000000 * quantity;
   const insuranceINR = Math.round(subtotalBeforeTaxes * 0.012);
   const financingCostINR = acquisitionMode === 'PURCHASED' ? Math.round(subtotalBeforeTaxes * 0.065) : 18000000 * quantity;
-  const totalInvoiceINR = subtotalBeforeTaxes + taxesGstINR + importDutyINR + deliveryINR + insuranceINR + financingCostINR;
+  const scenarioCashRequirementINR = subtotalBeforeTaxes + taxesGstINR + importDutyINR + deliveryINR + insuranceINR + financingCostINR;
 
   const needsTypeRating = ratedCaptains < 2 || ratedLames < 1;
-  const simulatorBuyINR = 1150000000; // ₹115 Cr Level-D full-flight simulator
-  const simulatorRentPerCohortINR = 48000000; // ₹4.8 Cr rented sim blocks
+  const simulatorBuyINR = 1150000000;
+  const simulatorRentPerCohortINR = 48000000;
 
   res.json({
     modelCode,
     quantity,
     acquisitionMode,
+    pricingDisclosure: {
+      estimateOnly: true,
+      evidenceStatus: 'INTERNAL_SCENARIO_ASSUMPTIONS',
+      supplierQuoteAvailable: false,
+      currentMarketPriceVerified: false,
+      statement:
+        'Amounts are generated from internal planning assumptions. This is not an OEM/lessor quote, invoice, offer, or current market valuation. Obtain dated written supplier, tax, financing, and delivery quotes before making a procurement decision.',
+    },
     aiFleetAdvisor: {
-      recommendedMode: cashBalance < totalInvoiceINR * 2.5 ? 'LEASED' : 'LEASED',
+      recommendedMode: cashBalance < scenarioCashRequirementINR * 2.5 ? 'LEASED' : 'PURCHASED',
       reasoning:
-        cashBalance < totalInvoiceINR * 2.5
-          ? `Leasing preserves ₹${((airframeBaseINR + enginesINR) / 1e7).toFixed(0)} Cr cash liquidity; real international startup carriers lease 75-85% of widebodies.`
-          : 'Cash reserves can fund outright purchase, though operating lease protects balance sheet against demand shocks.',
+        cashBalance < scenarioCashRequirementINR * 2.5
+          ? 'Under this scenario estimate, leasing preserves more modeled cash. This is not a financing recommendation; compare current written offers and a cash-flow forecast.'
+          : 'Under this scenario estimate, modeled cash exceeds the purchase threshold. This is not a financing recommendation; compare current written offers and a cash-flow forecast.',
       bestCase12MoProfitINR: Math.round((spec.category === 'WIDEBODY' ? 420000000 : 190000000) * quantity),
       worstCase12MoProfitINR: Math.round((spec.category === 'WIDEBODY' ? -240000000 : -95000000) * quantity),
+      forecastBasis: 'INTERNAL_SCENARIO_NOT_A_MARKET_FORECAST',
     },
     aiInteriorAdvisor: {
-      benchmark: 'Emirates B777/A380 & Singapore Airlines A350',
-      suggestion: `Use Acro/Recaro lightweight seats + Safran RAVE wireless/seatback IFE + warm ivory leatherette with gold stitching. Saves ₹${Math.round((seatsCustomINR + lightingIfeGalleyINR) * 0.22 / 1e7)} Cr per order while retaining >92% comfort rating.`,
+      benchmark: 'Supplier product references only; no operator specification or test result is connected',
+      suggestion:
+        'Compare cabin layouts and equipment using current written supplier bids, aircraft compatibility approvals, certification costs, and independently measured passenger requirements. No quote, validated saving, or comfort score is available in this estimate.',
     },
     typeRatingAssessment: {
       needsTypeRating,
@@ -132,7 +144,7 @@ fleetRouter.post('/advisor-quote', async (req, res) => {
         recommendation: quantity >= 6 ? 'BUY_OR_GIFT_CITY_JV' : 'RENT_SIMULATOR_TIME',
       },
     },
-    invoicePreview: {
+    planningEstimate: {
       baseAircraftINR: acquisitionMode === 'LEASED' ? spec.monthlyLeaseINR * 3 * quantity : airframeBaseINR,
       enginesINR: acquisitionMode === 'LEASED' ? 0 : enginesINR,
       seatsAndCoversINR: seatsCustomINR,
@@ -142,25 +154,26 @@ fleetRouter.post('/advisor-quote', async (req, res) => {
       deliveryINR,
       insuranceINR,
       financingCostINR,
-      totalInvoiceINR,
+      scenarioCashRequirementINR,
       monthlyLeaseOngoingINR: acquisitionMode === 'LEASED' ? spec.monthlyLeaseINR * quantity : 0,
     },
-    aiInvoiceReviewer: {
+    scenarioCostReview: {
+      evidenceStatus: 'UNVERIFIED_SCENARIO_COMPARISON',
       topCostDrivers: [
-        acquisitionMode === 'LEASED' ? 'Cabin Customizations & IFE Integration (61% of upfront cash)' : 'Airframe + Engines (74% of invoice)',
-        'Taxes, Import Duty & Delivery Financing (9-14%)',
+        acquisitionMode === 'LEASED' ? 'Cabin customization and IFE planning assumptions' : 'Aircraft and engine planning assumptions',
+        'Unverified tax, delivery, insurance, and financing assumptions',
       ],
       cheaperVendorAlternatives: [
         {
           item: 'Cabin Seats & Covers',
-          currentVendor: 'Flagship OEM Direct',
-          suggestedVendor: 'Acro / Expliseat + Indian Aviation Upholstery Partner',
+          currentVendor: 'Unspecified internal assumption',
+          suggestedVendor: 'Unverified alternative scenario; obtain supplier bids',
           estSavingINR: Math.round(seatsCustomINR * 0.24),
         },
         {
           item: 'IFE & Cabin Mood Lighting',
-          currentVendor: 'Legacy Tier-1 IFE',
-          suggestedVendor: 'GIFT City Modular IFE + LED Retrofit',
+          currentVendor: 'Unspecified internal assumption',
+          suggestedVendor: 'Unverified alternative scenario; obtain supplier bids',
           estSavingINR: Math.round(lightingIfeGalleyINR * 0.28),
         },
       ],
@@ -247,7 +260,7 @@ fleetRouter.post('/acquire', async (req, res) => {
       status: 'ACTIVE',
       ageYears: age,
       invoiceSummary: {
-        vendorName: useCheaperVendors ? `${spec.manufacturer} + Value Tier-2 Cabin Vendors` : `${spec.manufacturer} + Flagship Cabin Vendors`,
+        vendorName: 'No supplier selected - internal scenario record only',
         baseAircraftINR: acquisitionMode === 'LEASED' ? spec.monthlyLeaseINR * 3 : Math.round(baseUnitPrice * 0.81),
         enginesINR: acquisitionMode === 'LEASED' ? 0 : Math.round(baseUnitPrice * 0.19),
         customizationsINR: customizationsPerPlane,
@@ -260,9 +273,9 @@ fleetRouter.post('/acquire', async (req, res) => {
         aiInvoiceReview: {
           topCostDrivers: ['Airframe/Lease Deposit', 'Custom 3-Class Cabin & IFE'],
           cheaperVendorsSuggested: [
-            { item: 'Seats & Lighting', currentVendor: 'Flagship OEM', suggestedVendor: 'Acro + GIFT City Modular IFE', estSavingINR: Math.round(customizationsPerPlane * 0.22) },
+            { item: 'Seats & Lighting', currentVendor: 'Internal scenario assumption', suggestedVendor: 'Unverified alternative scenario', estSavingINR: Math.round(customizationsPerPlane * 0.22) },
           ],
-          reviewedBy: 'Tanvi Gokhale (AI Invoice Reviewer)',
+          reviewedBy: 'AI scenario analysis; not a procurement or invoice review',
         },
       },
     });
@@ -278,14 +291,14 @@ fleetRouter.post('/acquire', async (req, res) => {
     direction: 'OUTFLOW',
     amountINR: totalOutflowINR,
     taxINR: Math.round(totalOutflowINR * 0.05),
-    vendorOrCounterparty: `${spec.manufacturer} Commercial Aviation`,
-    reason: `MD acquired ${quantity}× ${modelCode} (${acquisitionMode}) stationed at ${hubIata}`,
+    vendorOrCounterparty: 'Internal scenario ledger - no external supplier',
+    reason: `Scenario record for ${quantity}× ${modelCode} (${acquisitionMode}) at ${hubIata}; no aircraft order or payment was made`,
     aiAdviceShown: {
       agentName: 'Devendra Rao (AI Fleet Advisor)',
-      recommendation: `Lease or optimize vendor package (${useCheaperVendors ? 'Value Vendors Applied' : 'Standard OEM'})`,
+      recommendation: `Internal scenario comparison (${useCheaperVendors ? 'alternate factor applied' : 'base factor applied'}); no vendor selected`,
     },
     mdDecision: aiAdviceFollowed ? 'APPROVED' : 'CHANGED',
-    resultSummary: `Added ${acquiredPlanes.map((p) => p.registration).join(', ')} to active fleet.`,
+    resultSummary: `Added scenario aircraft ${acquiredPlanes.map((p) => p.registration).join(', ')}; no aircraft was ordered, delivered, or entered into a real fleet.`,
   });
 
   const deploymentPlans = await createAircraftDeploymentPlans(
@@ -293,7 +306,14 @@ fleetRouter.post('/acquire', async (req, res) => {
     hubIata,
     simState?.simTime ?? new Date()
   );
-  res.status(201).json({ acquiredPlanes, deploymentPlans, totalOutflowINR });
+  res.status(201).json({
+    acquiredPlanes,
+    deploymentPlans,
+    totalOutflowINR,
+    executionMode: 'SCENARIO_ONLY',
+    realPurchaseExecuted: false,
+    statement: 'This action changes only this application’s scenario records and simulated ledger; it does not place an order or move real money.',
+  });
 });
 
 // Schedule / Perform Maintenance Check (Daily, Weekly, A, C, D, or Fault Clear)
@@ -314,7 +334,7 @@ fleetRouter.post('/:id/check', async (req, res) => {
   const simState = await SimulationState.findOne({ key: 'GLOBAL_SIM' }).lean();
   const simTime = simState?.simTime ?? new Date();
   const groundDays = checkType === 'D_CHECK' ? 32 : checkType === 'C_CHECK' ? 16 : checkType === 'A_CHECK' ? 1 : 0;
-  const lostRevenueEst = groundDays * 2800000; // Realistic lost widebody/narrowbody revenue while grounded
+  const lostRevenueEst = groundDays * 2800000;
 
   if (checkType === 'DAILY') aircraft.maintenance.lastDailyCheckSimDate = simTime.toISOString().slice(0, 10);
   if (checkType === 'WEEKLY') aircraft.maintenance.hoursSinceWeeklyCheck = 0;
@@ -331,9 +351,9 @@ fleetRouter.post('/:id/check', async (req, res) => {
   aircraft.maintenance.lostRevenueDuringGroundINR += lostRevenueEst;
   aircraft.maintenance.signOffLog.push({
     checkType,
-    engineerName: engineerName ?? 'Er. Rajeshwar Rao (LAME)',
-    inspectorName: inspectorName ?? 'Er. Kunal Verma (DGCA CAR-145 Inspector)',
-    licenceNumber: 'DGCA-AME-88412',
+    engineerName: engineerName?.trim() || 'Scenario-only record; no engineer sign-off',
+    inspectorName: inspectorName?.trim() || 'Scenario-only record; no inspector sign-off',
+    licenceNumber: 'NOT_A_REAL_LICENCE',
     costPartsINR: partsCostINR,
     costLaborINR: laborCostINR,
     completedAt: simTime,
@@ -357,9 +377,9 @@ fleetRouter.post('/:id/check', async (req, res) => {
     aircraftRegistration: aircraft.registration,
     category: 'CHECK_SIGNOFF',
     severity: 'INFO',
-    description: `${checkType} completed and certified airworthy under DGCA CAR-145.`,
-    signedOffBy: engineerName ?? 'Er. Rajeshwar Rao',
-    inspectorLicence: 'DGCA-AME-88412',
+    description: `${checkType} scenario event recorded. No actual maintenance, inspection, or airworthiness certification was performed.`,
+    signedOffBy: engineerName?.trim() || 'Scenario-only record; no engineer sign-off',
+    inspectorLicence: 'NOT_A_REAL_LICENCE',
     blockedDispatch: false,
     occurredAt: simTime,
   });
@@ -373,14 +393,20 @@ fleetRouter.post('/:id/check', async (req, res) => {
     expenseCategory: 'ENGINES_SPARES',
     direction: 'OUTFLOW',
     amountINR: totalCost,
-    vendorOrCounterparty: 'Bharat Airlines MRO Hangar',
-    reason: `${checkType} maintenance sign-off for ${aircraft.registration} (Est. ground opportunity loss ₹${(lostRevenueEst / 1e5).toFixed(1)}L)`,
+    vendorOrCounterparty: 'Internal scenario ledger - no MRO supplier',
+    reason: `${checkType} maintenance scenario event for ${aircraft.registration} (modelled ground opportunity loss ₹${(lostRevenueEst / 1e5).toFixed(1)}L)`,
     mdDecision: 'SELF_EXECUTED',
-    resultSummary: `${aircraft.registration} certified airworthy and returned to ACTIVE status.`,
+    resultSummary: `${aircraft.registration} scenario status was updated; no real airworthiness certification or return-to-service release was issued.`,
   });
 
   sseBus.emit('flight.updated', { aircraftRegistration: aircraft.registration, status: aircraft.status });
-  res.json({ aircraft, lostRevenueEstINR: lostRevenueEst });
+  res.json({
+    aircraft,
+    lostRevenueEstINR: lostRevenueEst,
+    executionMode: 'SCENARIO_ONLY',
+    realMaintenancePerformed: false,
+    airworthinessCertificationIssued: false,
+  });
 });
 
 // Retirement / Resale / Cargo Conversion / Lease-Out (DGCA aging rule)
@@ -401,7 +427,7 @@ fleetRouter.post('/:id/retire', async (req, res) => {
     proceedsINR = Math.round(aircraft.currentValuationINR * 0.45);
     newStatus = 'RETIRED';
   } else if (action === 'LEASE_OUT') {
-    proceedsINR = Math.round(aircraft.currentValuationINR * 0.08); // Upfront lease security deposit
+    proceedsINR = Math.round(aircraft.currentValuationINR * 0.08);
     newStatus = 'LEASED_OUT';
   } else if (action === 'CARGO_CONVERT') {
     proceedsINR = 0;
@@ -418,11 +444,17 @@ fleetRouter.post('/:id/retire', async (req, res) => {
     subSection: 'FLEET_DECISION',
     direction: proceedsINR > 0 ? 'INFLOW' : 'OUTFLOW',
     amountINR: proceedsINR > 0 ? proceedsINR : 450000000,
-    vendorOrCounterparty: action === 'CARGO_CONVERT' ? 'P2F Freighter Conversion Facility' : 'Global Secondary Aviation Market',
-    reason: `Aircraft ${aircraft.registration} (${aircraft.ageYears} yrs) end-of-life decision: ${action}`,
+    vendorOrCounterparty: 'Internal scenario ledger - no external buyer or provider',
+    reason: `Scenario disposition for ${aircraft.registration} (${aircraft.ageYears} yrs): ${action}; no sale, lease, or conversion occurred`,
     mdDecision: 'SELF_EXECUTED',
-    resultSummary: `Sale/disposition invoice processed: ${action} (${newStatus}).`,
+    resultSummary: `Scenario status updated to ${newStatus}; no real sale, lease, conversion, invoice, or payment occurred.`,
   });
 
-  res.json({ aircraft, proceedsINR, action });
+  res.json({
+    aircraft,
+    proceedsINR,
+    action,
+    executionMode: 'SCENARIO_ONLY',
+    realTransactionExecuted: false,
+  });
 });

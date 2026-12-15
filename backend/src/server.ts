@@ -23,11 +23,9 @@ export function createApp() {
   app.use(
     cors({
       origin: (origin, cb) => {
-        if (!origin || env.corsOrigins.includes(origin) || origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
-          cb(null, true);
-        } else {
-          cb(null, true);
-        }
+        const isLocalOrigin = /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin ?? '');
+        const allowed = !origin || env.corsOrigins.includes(origin) || (env.nodeEnv !== 'production' && isLocalOrigin);
+        cb(null, allowed);
       },
       credentials: true,
     })

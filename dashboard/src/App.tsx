@@ -112,8 +112,8 @@ const NAV_GROUPS: Array<{
 
 export default function App() {
   const [loggedIn, setLoggedIn] = useState<boolean>(() => Boolean(localStorage.getItem('bh_md_token')));
-  const [loginEmail, setLoginEmail] = useState('md@bharatairlines.in');
-  const [loginPassword, setLoginPassword] = useState('Bharat@2026');
+  const [loginEmail, setLoginEmail] = useState(import.meta.env.DEV ? 'md@bharatairlines.in' : '');
+  const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState('');
 
   const [activeNav, setActiveNav] = useState<NavId>('HOME');
@@ -290,7 +290,7 @@ export default function App() {
             <BrandLogo variant="on-purple" />
           </div>
           <div>
-            <div className="text-xs uppercase tracking-widest text-[#C9A24B] font-bold">Executive Research Simulator</div>
+            <div className="text-xs uppercase tracking-widest text-[#C9A24B] font-bold">Airline Research Workbench</div>
             <h1 className="font-heading text-4xl font-bold mt-1 text-[#47143D]">Bharat Airlines Command Center</h1>
             <p className="text-xs opacity-75 mt-1">Sign in as Managing Director &amp; CEO</p>
           </div>
@@ -308,7 +308,7 @@ export default function App() {
           <button type="submit" className="w-full bh-btn-primary py-3 text-sm font-bold inline-flex items-center justify-center gap-2">
             <LogIn className="w-4 h-4 text-[#C9A24B]" /> Enter Command Center
           </button>
-          <p className="text-[11px] opacity-70">Default research credentials pre-filled (`md@bharatairlines.in` / `Bharat@2026`)</p>
+          <p className="text-[11px] opacity-70">Use the Managing Director credentials provisioned for this environment. Development credentials are not valid for production.</p>
         </form>
       </div>
     );
@@ -474,6 +474,11 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        <aside aria-label="Research data boundary" className="mx-4 lg:mx-6 mt-4 rounded-xl border border-[#C9A24B]/50 bg-[#C9A24B]/10 px-4 py-3 text-xs leading-relaxed text-[var(--bh-text)]">
+          <strong className="mr-1">Research / scenario environment:</strong>
+          this deployment uses generated records and internal estimates. It does not place aircraft orders, move money, sell passenger tickets, employ crew, dispatch flights, or certify maintenance.
+        </aside>
 
         {liveToast && (
           <div className="mx-6 mt-4 p-3.5 rounded-xl bg-[#47143D] text-[#F8F3E8] border border-[#C9A24B] text-xs font-semibold shadow-lg">

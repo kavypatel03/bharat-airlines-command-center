@@ -14,6 +14,7 @@ import { AiAgentProfile, DecisionInboxItem } from '../models/LegalAndAgent.js';
 import { Staff } from '../models/Staff.js';
 import { greatCircleKm, evaluateTankering, calculateMonthlyEmi } from '../engines/aviationMath.js';
 import { LoanApplication } from '../models/Finance.js';
+import { User } from '../models/User.js';
 import { recordLedgerEntry } from '../engines/ledgerEngine.js';
 import { runLegalComplianceGatekeeper } from '../engines/legalEngine.js';
 
@@ -41,6 +42,19 @@ afterAll(async () => {
 describe('Bharat Airlines Core Aviation & Governance Tests', () => {
   it('uses an isolated MongoDB database for test data', () => {
     expect(mongoose.connection.name.endsWith('_test')).toBe(true);
+  });
+
+  it('recreates a missing MD account when the deployment database is already initialized', async () => {
+    await User.deleteOne({ role: 'MD' });
+    const seedResult = await seedDatabaseIfEmpty(false);
+    expect(seedResult.seeded).toBe(false);
+
+    const login = await request(app).post('/api/v1/auth/md/login').send({
+      email: 'md@bharatairlines.in',
+      password: 'Bharat@2026',
+    });
+    expect(login.status).toBe(200);
+    mdAuthToken = login.body.token as string;
   });
 
   it('computes accurate great-circle distance DEL -> LHR', () => {
@@ -87,6 +101,57 @@ describe('Bharat Airlines Core Aviation & Governance Tests', () => {
       data: { aircraftHasOpenNoGoDefect: true },
     });
     expect(safetyCheck.passed).toBe(false);
+  });
+
+  it('requires explicit MD login credentials and does not apply a default password', async () => {
+    const missingPassword = await request(app)
+      .post('/api/v1/auth/md/login')
+      .send({ email: 'md@bharatairlines.in' });
+    expect(missingPassword.status).toBe(400);
+
+    const wrongPassword = await request(app)
+      .post('/api/v1/auth/md/login')
+      .send({ email: 'md@bharatairlines.in', password: 'not-the-account-password' });
+    expect(wrongPassword.status).toBe(401);
+  });
+
+  it('labels aircraft cost output as an unverified scenario estimate and selects the financing mode consistently', async () => {
+    const simState = await SimulationState.findOne({ key: 'GLOBAL_SIM' });
+    expect(simState).toBeTruthy();
+    const originalCashBalanceINR = simState!.cashBalanceINR;
+
+    try {
+      await SimulationState.updateOne({ key: 'GLOBAL_SIM' }, { $set: { cashBalanceINR: 0 } });
+      const lowCashQuote = await request(app).post('/api/v1/fleet/advisor-quote').send({
+        modelCode: 'A320neo',
+        acquisitionMode: 'LEASED',
+      });
+      expect(lowCashQuote.status).toBe(200);
+      expect(lowCashQuote.body.pricingDisclosure).toMatchObject({
+        estimateOnly: true,
+        supplierQuoteAvailable: false,
+        currentMarketPriceVerified: false,
+      });
+      expect(lowCashQuote.body.planningEstimate.scenarioCashRequirementINR).toBeGreaterThan(0);
+      expect(lowCashQuote.body.invoicePreview).toBeUndefined();
+      expect(lowCashQuote.body.aiFleetAdvisor.recommendedMode).toBe('LEASED');
+
+      await SimulationState.updateOne(
+        { key: 'GLOBAL_SIM' },
+        { $set: { cashBalanceINR: 10_000_000_000_000 } }
+      );
+      const highCashQuote = await request(app).post('/api/v1/fleet/advisor-quote').send({
+        modelCode: 'A320neo',
+        acquisitionMode: 'LEASED',
+      });
+      expect(highCashQuote.status).toBe(200);
+      expect(highCashQuote.body.aiFleetAdvisor.recommendedMode).toBe('PURCHASED');
+    } finally {
+      await SimulationState.updateOne(
+        { key: 'GLOBAL_SIM' },
+        { $set: { cashBalanceINR: originalCashBalanceINR } }
+      );
+    }
   });
 
   it('Customer Website REST API searches flights, applies Demo Booking + Birthday Celebration, and updates live inventory & MD dashboard', async () => {
@@ -428,6 +493,10 @@ describe('Bharat Airlines Core Aviation & Governance Tests', () => {
     });
     expect(acqRes.status).toBe(201);
     expect(acqRes.body.acquiredPlanes.length).toBe(1);
+    expect(acqRes.body).toMatchObject({
+      executionMode: 'SCENARIO_ONLY',
+      realPurchaseExecuted: false,
+    });
     expect(acqRes.body.deploymentPlans[0].status).toBe('PROPOSED');
     expect(acqRes.body.deploymentPlans[0].selectedRoute.routeCode).toBeTruthy();
     expect(acqRes.body.deploymentPlans[0].selectedRoute.modelSource).toMatch(/PYTHON_FASTAPI_ML|NODE_HEURISTIC_FALLBACK/);

@@ -42,10 +42,23 @@ interface AircraftItem {
 }
 
 interface AdvisorQuote {
-  aiFleetAdvisor: { recommendedMode: string; reasoning: string; bestCase12MoProfitINR: number; worstCase12MoProfitINR: number };
+  pricingDisclosure: {
+    estimateOnly: boolean;
+    evidenceStatus: string;
+    supplierQuoteAvailable: boolean;
+    currentMarketPriceVerified: boolean;
+    statement: string;
+  };
+  aiFleetAdvisor: {
+    recommendedMode: string;
+    reasoning: string;
+    bestCase12MoProfitINR: number;
+    worstCase12MoProfitINR: number;
+    forecastBasis: string;
+  };
   aiInteriorAdvisor: { benchmark: string; suggestion: string };
   typeRatingAssessment: { needsTypeRating: boolean; ratedCaptainsInFleet: number; simulatorBuyVsRent: { buySimulatorINR: number; rentSimulatorINR: number; recommendation: string } };
-  invoicePreview: {
+  planningEstimate: {
     baseAircraftINR: number;
     enginesINR: number;
     seatsAndCoversINR: number;
@@ -55,10 +68,11 @@ interface AdvisorQuote {
     deliveryINR: number;
     insuranceINR: number;
     financingCostINR: number;
-    totalInvoiceINR: number;
+    scenarioCashRequirementINR: number;
     monthlyLeaseOngoingINR: number;
   };
-  aiInvoiceReviewer: {
+  scenarioCostReview: {
+    evidenceStatus: string;
     topCostDrivers: string[];
     cheaperVendorAlternatives: Array<{ item: string; currentVendor: string; suggestedVendor: string; estSavingINR: number }>;
   };
@@ -170,6 +184,9 @@ export const FleetPage: React.FC<{
       const res = await apiPost<{
         acquiredPlanes: Array<{ registration: string }>;
         deploymentPlans: DeploymentPlan[];
+        executionMode: string;
+        realPurchaseExecuted: boolean;
+        statement: string;
       }>('/fleet/acquire', {
         modelCode,
         quantity: qty,
@@ -182,8 +199,8 @@ export const FleetPage: React.FC<{
         .map((plan) => `${plan.registration}: ${plan.selectedRoute!.routeCode} (${plan.selectedRoute!.predictedLoadFactorPct}% ML load estimate)`);
       const noRoutePlans = res.deploymentPlans.filter((plan) => !plan.selectedRoute);
       setMsg(
-        `Order executed! Delivered ${res.acquiredPlanes.map((p) => p.registration).join(', ')} (${modelCode}) stationed at ${hubIata}. ${
-          routePlans.length ? `ML deployment plans: ${routePlans.join('; ')}. Enabled autopilot executes plans that pass cash, crew, and safety checks; otherwise they remain for MD review.` : ''
+        `${res.statement} Scenario record: ${res.acquiredPlanes.map((p) => p.registration).join(', ')} (${modelCode}) at ${hubIata}. ${
+          routePlans.length ? `Scenario route plans: ${routePlans.join('; ')}. Enabled autopilot updates scenario plans after internal cash, crew, and safety checks; this does not authorize or operate a real flight.` : ''
         } ${noRoutePlans.length ? noRoutePlans.map((plan) => `${plan.registration}: ${plan.reason}`).join(' ') : ''}`
       );
       setTab('OVERVIEW');
@@ -196,14 +213,14 @@ export const FleetPage: React.FC<{
 
   const performCheck = async (id: string, checkType: 'DAILY' | 'WEEKLY' | 'A_CHECK' | 'C_CHECK' | 'D_CHECK' | 'FAULT_REPAIR') => {
     await apiPost(`/fleet/${id}/check`, { checkType });
-    setMsg(`${checkType} signed off under DGCA CAR-145.`);
+    setMsg(`${checkType} scenario event recorded. This is not a real maintenance sign-off or airworthiness release.`);
     await load();
     onRefreshGlobal();
   };
 
   const retirePlane = async (id: string, action: 'SELL' | 'LEASE_OUT' | 'CARGO_CONVERT' | 'RETIRE_PARTS') => {
     const res = await apiPost<{ proceedsINR: number }>(`/fleet/${id}/retire`, { action });
-    setMsg(`Fleet retirement decision (${action}) completed. Proceeds: ${formatINR(res.proceedsINR, true)}.`);
+    setMsg(`Scenario retirement decision (${action}) recorded. Modelled proceeds: ${formatINR(res.proceedsINR, true)}; no real sale or payment occurred.`);
     await load();
     onRefreshGlobal();
   };
@@ -213,11 +230,11 @@ export const FleetPage: React.FC<{
       <div className="bh-royal-banner p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="text-xs uppercase tracking-widest text-[#C9A24B] font-bold">
-            Active Fleet: {fleet.length} Aircraft
+            Scenario Fleet: {fleet.length} Aircraft Records
           </div>
           <h1 className="font-heading text-3xl sm:text-4xl font-bold">Fleet Management &amp; Aircraft Showroom</h1>
           <p className="text-xs opacity-85">
-            Real aircraft specifications, wear curves, CAR-145 checks, 3-class cabin benchmarks &amp; itemized OEM invoices.
+            Aircraft planning data and internal scenarios. No aircraft orders, supplier quotes, real transactions, or CAR-145 certifications are connected.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -229,7 +246,7 @@ export const FleetPage: React.FC<{
                 tab === t ? 'bg-[#C9A24B] text-[#2B0B24] shadow-md' : 'bg-white/10 text-[#F8F3E8] hover:bg-white/20'
               }`}
             >
-              {t === 'OVERVIEW' ? 'Active Hangar & Wear' : t === 'BUY_LEASE' ? 'Buy / Lease Showroom' : 'CAR-145 & Retirement'}
+              {t === 'OVERVIEW' ? 'Scenario Fleet & Wear' : t === 'BUY_LEASE' ? 'Cost Assumptions' : 'Maintenance Scenarios'}
             </button>
           ))}
         </div>
@@ -257,7 +274,7 @@ export const FleetPage: React.FC<{
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 id="fleet-deployment-title" className="font-heading text-xl font-bold">AI Route &amp; Crew Deployment Plans</h2>
-              <p className="text-xs opacity-75">ML-ranked and range/slot-screened. Enabled autopilot executes plans only after cash, qualified-crew, and safety gates pass; paused or blocked plans stay visible for MD review.</p>
+              <p className="text-xs opacity-75">Scenario recommendations ranked by internal demand and constraint models. Autopilot updates scenario records only; it does not reserve real slots, hire crew, or dispatch aircraft.</p>
             </div>
             <span className="text-[10px] uppercase tracking-wider font-bold text-[#C9A24B]">Decision Inbox linked</span>
           </div>
@@ -274,10 +291,10 @@ export const FleetPage: React.FC<{
                   {route ? (
                     <>
                       <p className="text-xs opacity-80">
-                        {route.weeklyRoundTrips} round trips/week · {route.predictedLoadFactorPct}% predicted load
+                        {route.weeklyRoundTrips} modelled round trips/week · {route.predictedLoadFactorPct}% scenario load estimate
                         ({route.loadFactorRangePct.worst}–{route.loadFactorRangePct.best}%) · {route.modelSource}
                       </p>
-                      {plan.hubActivationRequired && <p className="text-[11px] font-semibold text-[#8F2438] dark:text-[#EB6E82]">MD approval will also activate {plan.hubIata} as a hub (within the 3-hub limit).</p>}
+                      {plan.hubActivationRequired && <p className="text-[11px] font-semibold text-[#8F2438] dark:text-[#EB6E82]">Scenario approval will also mark {plan.hubIata} as a planned hub (within the model&apos;s 3-hub limit).</p>}
                       <div className="flex flex-wrap gap-1.5">
                         {route.crewRequirements.map((need) => (
                           <span key={need.role} className={`rounded-md px-2 py-1 text-[10px] ${need.shortfall ? 'bg-[#8F2438]/10 text-[#8F2438] dark:text-[#EB6E82]' : 'bg-[#2D6A4F]/10 text-[#2D6A4F]'}`}>
@@ -285,7 +302,7 @@ export const FleetPage: React.FC<{
                           </span>
                         ))}
                       </div>
-                      <p className="text-[10px] opacity-70">Approve from the MD Inbox to run final rest, licence, medical, route and aircraft checks and schedule the first rested round trip.</p>
+                      <p className="text-[10px] opacity-70">Approving runs internal scenario checks only. It does not confirm licences, medical fitness, crew duty, airport slots, or a real flight schedule.</p>
                     </>
                   ) : (
                     <p className="text-xs opacity-80">{plan.reason ?? 'No route recommendation is available.'}</p>
@@ -303,10 +320,10 @@ export const FleetPage: React.FC<{
           <div className="space-y-6">
             <div className="bh-card p-6 sm:p-8 flex flex-wrap items-center justify-between gap-4 border-l-4 border-l-[#C9A24B]">
               <div className="space-y-1 max-w-2xl">
-                <div className="text-xs uppercase font-bold text-[#C9A24B]">Hangar Status: 0 Aircraft Delivered</div>
-                <h2 className="font-heading text-3xl font-bold">Your Hangar Starts Empty — Choose Your First Aircraft</h2>
+                <div className="text-xs uppercase font-bold text-[#C9A24B]">Scenario Fleet: 0 Aircraft Records</div>
+                <h2 className="font-heading text-3xl font-bold">Start an Aircraft Planning Scenario</h2>
                 <p className="text-xs opacity-80">
-                  Bharat Airlines begins from scratch with 0 aircraft. Once you raise Seed Capital in Finance, pick an aircraft model below to inspect lease/purchase pricing and take delivery of VT-BHA.
+                  Add a model to the internal scenario fleet to explore route and crew planning. The catalog amounts are unverified assumptions; this will not place an order, create a real aircraft, or move real money.
                 </p>
               </div>
               <button onClick={() => setTab('BUY_LEASE')} className="bh-btn-primary px-5 py-3 text-xs font-bold inline-flex items-center gap-2">
@@ -399,7 +416,7 @@ export const FleetPage: React.FC<{
                         {selected.registration} — {selected.manufacturer} {selected.modelCode}
                       </h2>
                       <p className="text-xs opacity-85">
-                        Valuation: {formatINR(selected.currentValuationINR, true)} · Monthly Lease: {formatINR(selected.monthlyLeaseINR, true)}
+                        Modelled valuation: {formatINR(selected.currentValuationINR, true)} · Assumed monthly lease: {formatINR(selected.monthlyLeaseINR, true)}
                       </p>
                     </div>
                     <Plane className="w-7 h-7 text-[#C9A24B]" />
@@ -586,14 +603,14 @@ export const FleetPage: React.FC<{
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <label className="inline-flex items-center gap-2 text-xs">
                   <input type="checkbox" checked={useCheaperVendors} onChange={(e) => setUseCheaperVendors(e.target.checked)} />
-                  Apply AI Invoice Reviewer&apos;s Alternate Cabin/IFE Vendors (-18% customization savings)
+                  Apply the internal alternate-vendor scenario factor (not a supplier quote or verified saving)
                 </label>
                 <div className="flex flex-wrap gap-2">
                   <button onClick={runAdvisorQuote} className="bh-btn-outline px-4 py-2 text-xs font-semibold">
-                    1. Run AI Advisors &amp; Invoice Quote
+                    1. Create Planning Estimate
                   </button>
                   <button onClick={() => void executeAcquire()} className="bh-btn-primary px-4 py-2 text-xs font-bold">
-                    2. Confirm &amp; Deliver Aircraft →
+                    2. Add to Scenario Fleet →
                   </button>
                 </div>
               </div>
@@ -606,6 +623,7 @@ export const FleetPage: React.FC<{
                 <div className="p-4 rounded-xl bg-[#47143D]/8 border border-[#C9A24B]/30">
                   <div className="font-bold text-[#C9A24B] uppercase mb-1 flex items-center gap-1"><Sparkles className="w-3.5 h-3.5" /> AI Fleet Advisor</div>
                   <p>{quote.aiFleetAdvisor.reasoning}</p>
+                  <div className="mt-2 text-[10px] opacity-75">12-month scenario range; not a business forecast or market-backed projection.</div>
                   <div className="mt-2 flex gap-4 font-mono-code">
                     <span className="text-[#2D6A4F]">Best 12m: {formatINR(quote.aiFleetAdvisor.bestCase12MoProfitINR, true)}</span>
                     <span className="text-[#8F2438]">Worst 12m: {formatINR(quote.aiFleetAdvisor.worstCase12MoProfitINR, true)}</span>
@@ -616,31 +634,37 @@ export const FleetPage: React.FC<{
                   <p>{quote.aiInteriorAdvisor.suggestion}</p>
                 </div>
                 <div className="p-4 rounded-xl bg-black/5 dark:bg-white/5 border border-[#C9A24B]/20">
-                  <div className="font-bold uppercase mb-1">Type Rating &amp; Simulator Decision</div>
+                  <div className="font-bold uppercase mb-1">Type Rating &amp; Training Cost Assumptions</div>
                   <p>
-                    Rated Captains: {quote.typeRatingAssessment.ratedCaptainsInFleet} · Buy Sim: {formatINR(quote.typeRatingAssessment.simulatorBuyVsRent.buySimulatorINR, true)} vs Rent: {formatINR(quote.typeRatingAssessment.simulatorBuyVsRent.rentSimulatorINR, true)} → <strong>{quote.typeRatingAssessment.simulatorBuyVsRent.recommendation}</strong>
+                    Scenario crew count: {quote.typeRatingAssessment.ratedCaptainsInFleet} rated captains · Buy: {formatINR(quote.typeRatingAssessment.simulatorBuyVsRent.buySimulatorINR, true)} vs rent: {formatINR(quote.typeRatingAssessment.simulatorBuyVsRent.rentSimulatorINR, true)} → <strong>{quote.typeRatingAssessment.simulatorBuyVsRent.recommendation}</strong>
                   </p>
+                  <p className="mt-1 text-[10px] opacity-75">Internal planning assumptions only; no training provider or simulator quote is connected.</p>
                 </div>
               </div>
 
               <div className="p-4 rounded-xl border border-[#C9A24B]/50 space-y-2 text-xs">
-                <div className="font-bold text-sm text-[#47143D] dark:text-[#C9A24B]">Itemized Aircraft Acquisition Invoice ({modelCode})</div>
-                <div className="flex justify-between"><span>Base Airframe / Lease Deposit</span><span className="font-mono-code">{formatINR(quote.invoicePreview.baseAircraftINR, true)}</span></div>
-                <div className="flex justify-between"><span>Engines</span><span className="font-mono-code">{formatINR(quote.invoicePreview.enginesINR, true)}</span></div>
-                <div className="flex justify-between"><span>3-Class Seats &amp; Covers</span><span className="font-mono-code">{formatINR(quote.invoicePreview.seatsAndCoversINR, true)}</span></div>
-                <div className="flex justify-between"><span>Lighting, IFE Screens &amp; Galley</span><span className="font-mono-code">{formatINR(quote.invoicePreview.lightingIfeGalleyINR, true)}</span></div>
-                <div className="flex justify-between"><span>GST &amp; Taxes</span><span className="font-mono-code">{formatINR(quote.invoicePreview.taxesGstINR, true)}</span></div>
-                <div className="flex justify-between"><span>Import Duty</span><span className="font-mono-code">{formatINR(quote.invoicePreview.importDutyINR, true)}</span></div>
-                <div className="flex justify-between"><span>Delivery, Insurance &amp; Financing</span><span className="font-mono-code">{formatINR(quote.invoicePreview.deliveryINR + quote.invoicePreview.insuranceINR + quote.invoicePreview.financingCostINR, true)}</span></div>
-                <div className="flex justify-between pt-2 border-t border-[#C9A24B]/40 font-bold text-sm">
-                  <span>Total Upfront Invoice</span>
-                  <span className="font-mono-code">{formatINR(quote.invoicePreview.totalInvoiceINR, true)}</span>
+                <div className="font-bold text-sm text-[#47143D] dark:text-[#C9A24B]">Aircraft Planning Estimate ({modelCode}) · Scenario Only</div>
+                <div role="alert" className="rounded-lg border border-[#8F2438]/40 bg-[#8F2438]/10 p-3 leading-relaxed">
+                  <strong>Not a quote or invoice.</strong> {quote.pricingDisclosure.statement} No supplier quote or current market price has been verified.
                 </div>
+                <div className="flex justify-between"><span>{acqMode === 'LEASED' ? 'Assumed 3-month lease advance' : 'Aircraft amount (internal model allocation)'}</span><span className="font-mono-code">{formatINR(quote.planningEstimate.baseAircraftINR, true)}</span></div>
+                <div className="flex justify-between"><span>{acqMode === 'LEASED' ? 'Engines (included in modeled lease; no separate line)' : 'Engine amount (internal model allocation)'}</span><span className="font-mono-code">{formatINR(quote.planningEstimate.enginesINR, true)}</span></div>
+                <div className="flex justify-between"><span>Cabin seats &amp; covers (unquoted assumption)</span><span className="font-mono-code">{formatINR(quote.planningEstimate.seatsAndCoversINR, true)}</span></div>
+                <div className="flex justify-between"><span>Lighting, IFE &amp; galley (unquoted assumption)</span><span className="font-mono-code">{formatINR(quote.planningEstimate.lightingIfeGalleyINR, true)}</span></div>
+                <div className="flex justify-between"><span>Tax and duty assumptions (unverified)</span><span className="font-mono-code">{formatINR(quote.planningEstimate.taxesGstINR + quote.planningEstimate.importDutyINR, true)}</span></div>
+                <div className="flex justify-between"><span>Delivery, insurance &amp; financing assumptions</span><span className="font-mono-code">{formatINR(quote.planningEstimate.deliveryINR + quote.planningEstimate.insuranceINR + quote.planningEstimate.financingCostINR, true)}</span></div>
+                <div className="flex justify-between pt-2 border-t border-[#C9A24B]/40 font-bold text-sm">
+                  <span>Modeled scenario cash requirement (not payable)</span>
+                  <span className="font-mono-code">{formatINR(quote.planningEstimate.scenarioCashRequirementINR, true)}</span>
+                </div>
+                {quote.planningEstimate.monthlyLeaseOngoingINR > 0 && (
+                  <div className="flex justify-between"><span>Ongoing monthly lease assumption (unquoted)</span><span className="font-mono-code">{formatINR(quote.planningEstimate.monthlyLeaseOngoingINR, true)}</span></div>
+                )}
                 <div className="pt-2 text-[11px] opacity-80">
-                  <strong>2nd AI Invoice Auditor:</strong> {quote.aiInvoiceReviewer.topCostDrivers.join(' · ')}
+                  <strong>Scenario cost drivers (not an invoice audit):</strong> {quote.scenarioCostReview.topCostDrivers.join(' · ')}
                 </div>
                 <button onClick={() => void executeAcquire()} className="w-full mt-2 bh-btn-primary py-2.5 text-xs font-bold">
-                  MD Final Click: Confirm &amp; Execute Aircraft Order
+                  Add Scenario Aircraft (No Order or Payment)
                 </button>
               </div>
             </div>
@@ -651,7 +675,7 @@ export const FleetPage: React.FC<{
       {tab === 'MAINT_RETIRE' && (
         fleet.length === 0 ? (
           <div className="bh-card p-8 text-center text-sm opacity-80">
-            0 aircraft currently in fleet. Acquire your first aircraft in the <strong>Buy / Lease Showroom</strong> to manage CAR-145 checks.
+            No scenario aircraft records yet. Add one in the <strong>Buy / Lease Showroom</strong> to explore internal maintenance scenarios; these are not real maintenance records or CAR-145 sign-offs.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
