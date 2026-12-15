@@ -242,7 +242,7 @@ export function buildRouteCandidates(params: {
 
 export async function executeConfirmedBoardroomProposal(params: {
   proposal: {
-    type: 'NEW_ROUTE' | 'ACQUIRE_FLEET' | 'SEED_CAPITAL' | 'LOAN_APPLICATION' | 'HIRE_CREW' | 'PRICING_STRATEGY';
+    type: 'NEW_ROUTE' | 'ACQUIRE_FLEET' | 'FLEET_SELL_OR_LEASE_OUT' | 'SEED_CAPITAL' | 'LOAN_APPLICATION' | 'HIRE_CREW' | 'PRICING_STRATEGY';
     summary: string;
     payload: Record<string, unknown>;
   };
@@ -262,7 +262,20 @@ export async function executeConfirmedBoardroomProposal(params: {
   let recommendation = '';
   let actionType = 'BOARDROOM_APPROVED_WORKPLAN';
 
-  if (proposal.type === 'NEW_ROUTE') {
+  if (proposal.type === 'FLEET_SELL_OR_LEASE_OUT') {
+    const reg = String(proposal.payload.registration ?? '');
+    const disposition = String(proposal.payload.disposition ?? 'LEASE_OUT');
+    const estProceedsINR = Number(proposal.payload.estProceedsINR ?? 120000000);
+    moduleSection = 'FLEET';
+    inboxTitle = `Boardroom Fleet Disposition: ${disposition === 'SELL' ? 'Sell' : 'Lease-Out'} ${reg || 'Idle Aircraft'}`;
+    amountINR = estProceedsINR;
+    bestCaseINR = Math.round(estProceedsINR * 1.2);
+    expectedCaseINR = estProceedsINR;
+    worstCaseINR = Math.round(estProceedsINR * 0.7);
+    recommendation = `Approve ${disposition === 'SELL' ? 'sale' : 'dry lease-out'} of ${reg || 'selected aircraft'} in Inbox to credit ₹${(estProceedsINR / 1e7).toFixed(2)} Cr immediately to treasury & revenue.`;
+    actionType = 'FLEET_SELL_OR_LEASE_OUT';
+    actionResultSummary = `Prepared ${disposition} directive for ${reg || 'aircraft'} (+₹${(estProceedsINR / 1e7).toFixed(2)} Cr) in Inbox.`;
+  } else if (proposal.type === 'NEW_ROUTE') {
     const p = proposal.payload as unknown as RouteCandidateProposal;
     // 1. Ensure destination Airport exists in MongoDB for real scheduling & CARTO radar!
     let orig = await Airport.findOne({ iata: p.originIata });
@@ -446,9 +459,9 @@ export async function executeConfirmedBoardroomProposal(params: {
 }
 
 export interface BoardroomContextState {
-  lastTopic?: 'NEW_ROUTE' | 'ACQUIRE_FLEET' | 'FUNDING_LOAN' | 'HIRE_CREW' | 'PRICING' | 'OPERATIONS' | 'GENERAL';
+  lastTopic?: 'NEW_ROUTE' | 'ACQUIRE_FLEET' | 'SELL_OR_LEASE_OUT' | 'FUNDING_LOAN' | 'HIRE_CREW' | 'PRICING' | 'OPERATIONS' | 'GENERAL';
   pendingProposal?: {
-    type: 'NEW_ROUTE' | 'ACQUIRE_FLEET' | 'SEED_CAPITAL' | 'LOAN_APPLICATION' | 'HIRE_CREW' | 'PRICING_STRATEGY';
+    type: 'NEW_ROUTE' | 'ACQUIRE_FLEET' | 'FLEET_SELL_OR_LEASE_OUT' | 'SEED_CAPITAL' | 'LOAN_APPLICATION' | 'HIRE_CREW' | 'PRICING_STRATEGY';
     summary: string;
     payload: Record<string, unknown>;
   };
@@ -532,7 +545,10 @@ function pickCandidateFromUtterance(
 function detectTopic(
   lower: string,
   ctx: BoardroomContextState
-): 'NEW_ROUTE' | 'ACQUIRE_FLEET' | 'FUNDING_LOAN' | 'HIRE_CREW' | 'PRICING' | 'OPERATIONS' | 'GENERAL' {
+): 'NEW_ROUTE' | 'ACQUIRE_FLEET' | 'SELL_OR_LEASE_OUT' | 'FUNDING_LOAN' | 'HIRE_CREW' | 'PRICING' | 'OPERATIONS' | 'GENERAL' {
+  if (/\b(sell.*(plane|aircraft|jet|lease)|lease\s*out|sublease|retire.*(plane|aircraft))\b/.test(lower)) {
+    return 'SELL_OR_LEASE_OUT';
+  }
   if (/\b(route|corridor|destination|city|country|fly to|expand to|open.*market|new sector|international|domestic|gulf|europe|asia|doha|bangkok|maldives|bali|nairobi|tokyo|paris)\b/.test(lower)) {
     return 'NEW_ROUTE';
   }
@@ -748,6 +764,29 @@ export async function generateBoardroomTurnOutcome(params: {
       if (text) {
         replies.push({ agentId: agent.agentId, agentName: agent.name, roleTitle: agent.roleTitle, department: agent.department, text, disagreesWith });
       }
+    }
+  } else if (topic === 'SELL_OR_LEASE_OUT') {
+    const activePlane = fleet.find((f) => f.status === 'ACTIVE') ?? fleet[0];
+    const isSell = /\bsell\b/.test(lower) && !/\blease\s*out\b/.test(lower);
+    const estProceedsINR = activePlane ? (isSell ? 950000000 : 115000000) : 0;
+    if (activePlane) {
+      nextPending = {
+        type: 'FLEET_SELL_OR_LEASE_OUT',
+        summary: `${isSell ? 'Sell' : 'Lease out'} ${activePlane.modelCode} for ~₹${(estProceedsINR / 1e7).toFixed(1)} Cr cash inflow`,
+        payload: { disposition: isSell ? 'SELL' : 'LEASE_OUT', estProceedsINR },
+      };
+      screenConfirmationRepeat = `Fleet disposition queued: ${isSell ? 'Sell' : 'Lease out'} ${activePlane.modelCode} (+₹${(estProceedsINR / 1e7).toFixed(1)} Cr). Say "confirm and proceed" to send to Inbox.`;
+    }
+    for (const agent of orderedAttendees) {
+      let text = '';
+      if (fleet.length === 0) {
+        text = `${agent.name}: We currently have 0 aircraft on our register to sell or lease out. Lease an aircraft first.`;
+      } else if (agent.agentId === 'csuite-cfo' || agent.agentId === 'agent-cashflow') {
+        text = `Leasing out or selling an underutilized ${activePlane?.modelCode} immediately boosts cash (₹${cashCr} Cr + ₹${(estProceedsINR / 1e7).toFixed(1)} Cr) and cuts fixed monthly burn.`;
+      } else {
+        text = `${agent.department}: Reviewed ${isSell ? 'sale' : 'dry lease-out'} of ${activePlane?.modelCode}; confirm to queue the Inbox execution card so treasury updates immediately upon approval.`;
+      }
+      replies.push({ agentId: agent.agentId, agentName: agent.name, roleTitle: agent.roleTitle, department: agent.department, text });
     }
   } else if (topic === 'ACQUIRE_FLEET') {
     const wantsWidebody = /\b(787|b787|350|a350|widebody|long haul|europe|tokyo|london|paris)\b/.test(lower);

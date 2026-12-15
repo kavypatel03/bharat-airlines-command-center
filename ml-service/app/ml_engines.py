@@ -33,40 +33,43 @@ class BharatAviationMLEngine:
         self._train_invoice_anomaly_detector()
 
     def _train_customer_choice_models(self) -> None:
-        # Generate realistic synthetic aviation choice dataset across all 6 segments
-        rows = []
+        # Vectorized synthetic aviation choice dataset across all 6 segments
+        n_samples = 2400
         segments = list(SEGMENT_PROFILES.keys())
-        for _ in range(1800):
-            seg = self.rng.choice(segments)
-            prof = SEGMENT_PROFILES[seg]
-            fare_ratio = self.rng.uniform(0.65, 1.45)  # Bharat fare / Competitor fare
-            service_diff = self.rng.uniform(-0.8, 1.0)  # Bharat rating - Competitor rating
-            time_diff_min = self.rng.uniform(-90, 90)
-            loyalty_score = np.clip(prof["loyalty"] + self.rng.normal(0, 0.12), 0, 1)
-            celebration_perk = self.rng.choice([0, 1], p=[0.9, 0.1])
+        seg_idx = self.rng.integers(0, len(segments), size=n_samples)
+        seg_arr = np.array(segments)[seg_idx]
+        price_w = np.array([SEGMENT_PROFILES[s]["price_weight"] for s in segments])[seg_idx]
+        service_w = np.array([SEGMENT_PROFILES[s]["service_weight"] for s in segments])[seg_idx]
+        time_w = np.array([SEGMENT_PROFILES[s]["time_weight"] for s in segments])[seg_idx]
+        base_loyalty = np.array([SEGMENT_PROFILES[s]["loyalty"] for s in segments])[seg_idx]
 
-            utility = (
-                -prof["price_weight"] * (fare_ratio - 1.0) * 3.8
-                + prof["service_weight"] * service_diff * 1.9
-                - prof["time_weight"] * (abs(time_diff_min) / 60.0) * 0.9
-                + 0.85 * loyalty_score
-                + 0.65 * celebration_perk
-                + self.rng.normal(0, 0.35)
-            )
-            chose_bharat = 1 if utility > 0.15 else 0
-            rows.append(
-                {
-                    "segment": seg,
-                    "fare_ratio": fare_ratio,
-                    "service_diff": service_diff,
-                    "abs_time_diff_min": abs(time_diff_min),
-                    "loyalty_score": loyalty_score,
-                    "celebration_perk": celebration_perk,
-                    "chose_bharat": chose_bharat,
-                }
-            )
+        fare_ratio = self.rng.uniform(0.65, 1.45, size=n_samples)
+        service_diff = self.rng.uniform(-0.8, 1.0, size=n_samples)
+        abs_time_diff = np.abs(self.rng.uniform(-90, 90, size=n_samples))
+        loyalty_score = np.clip(base_loyalty + self.rng.normal(0, 0.12, size=n_samples), 0, 1)
+        celebration_perk = self.rng.choice([0, 1], size=n_samples, p=[0.9, 0.1])
 
-        df = pd.DataFrame(rows)
+        utility = (
+            -price_w * (fare_ratio - 1.0) * 3.8
+            + service_w * service_diff * 1.9
+            - time_w * (abs_time_diff / 60.0) * 0.9
+            + 0.85 * loyalty_score
+            + 0.65 * celebration_perk
+            + self.rng.normal(0, 0.35, size=n_samples)
+        )
+        chose_bharat = (utility > 0.15).astype(int)
+
+        df = pd.DataFrame(
+            {
+                "segment": seg_arr,
+                "fare_ratio": fare_ratio,
+                "service_diff": service_diff,
+                "abs_time_diff_min": abs_time_diff,
+                "loyalty_score": loyalty_score,
+                "celebration_perk": celebration_perk,
+                "chose_bharat": chose_bharat,
+            }
+        )
         X = df[["segment", "fare_ratio", "service_diff", "abs_time_diff_min", "loyalty_score", "celebration_perk"]]
         y = df["chose_bharat"].to_numpy()
 
@@ -84,16 +87,18 @@ class BharatAviationMLEngine:
         self.choice_pipeline.fit(X_train, y_train)
         lr_preds = self.choice_pipeline.predict(X_test)
 
-        # Also train a lightweight neural MLP classifier on transformed features
+        # Also train a fast early-stopping neural MLP classifier on transformed features
         pre_step = self.choice_pipeline.named_steps["pre"]
         X_train_t = pre_step.transform(X_train)
         X_test_t = pre_step.transform(X_test)
 
         self.choice_mlp = MLPClassifier(
-            hidden_layer_sizes=(24, 12),
+            hidden_layer_sizes=(32, 16),
             activation="relu",
             solver="adam",
-            learning_rate_init=0.02,
+            learning_rate_init=0.015,
+            early_stopping=True,
+            n_iter_no_change=12,
             max_iter=200,
             random_state=42,
         )
@@ -111,43 +116,49 @@ class BharatAviationMLEngine:
         }
 
     def _train_route_hub_model(self) -> None:
-        rows = []
-        for _ in range(900):
-            direct_km = self.rng.uniform(1800, 14500)
-            detour_pct = self.rng.uniform(1.0, 26.0)
-            local_demand = self.rng.uniform(120, 850)
-            conn_demand = self.rng.uniform(60, 420)
-            free_slots = self.rng.uniform(1, 18)
-            fare_advantage_pct = self.rng.uniform(-8, 24)
+        n_samples = 1200
+        direct_km = self.rng.uniform(1800, 14500, size=n_samples)
+        detour_pct = self.rng.uniform(1.0, 26.0, size=n_samples)
+        local_demand = self.rng.uniform(120, 850, size=n_samples)
+        conn_demand = self.rng.uniform(60, 420, size=n_samples)
+        free_slots = self.rng.uniform(1, 18, size=n_samples)
+        fare_advantage_pct = self.rng.uniform(-8, 24, size=n_samples)
 
-            expected_lf = np.clip(
-                52.0
-                - detour_pct * 1.15
-                + (local_demand / 40.0)
-                + (conn_demand / 35.0)
-                + free_slots * 0.45
-                + fare_advantage_pct * 0.75
-                + self.rng.normal(0, 3.8),
-                32.0,
-                96.0,
-            )
-            rows.append(
-                {
-                    "direct_km": direct_km,
-                    "detour_pct": detour_pct,
-                    "local_demand": local_demand,
-                    "conn_demand": conn_demand,
-                    "free_slots": free_slots,
-                    "fare_advantage_pct": fare_advantage_pct,
-                    "expected_lf": expected_lf,
-                }
-            )
-        df = pd.DataFrame(rows)
+        expected_lf = np.clip(
+            52.0
+            - detour_pct * 1.15
+            + (local_demand / 40.0)
+            + (conn_demand / 35.0)
+            + free_slots * 0.45
+            + fare_advantage_pct * 0.75
+            + self.rng.normal(0, 3.8, size=n_samples),
+            32.0,
+            96.0,
+        )
+        df = pd.DataFrame(
+            {
+                "direct_km": direct_km,
+                "detour_pct": detour_pct,
+                "local_demand": local_demand,
+                "conn_demand": conn_demand,
+                "free_slots": free_slots,
+                "fare_advantage_pct": fare_advantage_pct,
+                "expected_lf": expected_lf,
+            }
+        )
         X = df.drop(columns=["expected_lf"])
         y = df["expected_lf"]
         X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
 
-        self.route_xgb = xgb.XGBRegressor(n_estimators=90, max_depth=4, learning_rate=0.08, random_state=42)
+        self.route_xgb = xgb.XGBRegressor(
+            n_estimators=120,
+            max_depth=4,
+            learning_rate=0.07,
+            subsample=0.85,
+            colsample_bytree=0.85,
+            n_jobs=2,
+            random_state=42,
+        )
         self.route_xgb.fit(X_train, y_train)
         preds = self.route_xgb.predict(X_test)
 
@@ -158,27 +169,26 @@ class BharatAviationMLEngine:
         }
 
     def _train_pricing_elasticity_model(self) -> None:
-        rows = []
-        for _ in range(800):
-            days_to_dep = self.rng.uniform(0, 90)
-            curr_lf = self.rng.uniform(15, 96)
-            holiday_flag = self.rng.choice([0, 1], p=[0.75, 0.25])
-            comp_ratio = self.rng.uniform(0.75, 1.35)
-            mult = np.clip(
-                0.88 + (curr_lf / 180.0) + (0.28 if days_to_dep < 5 else 0.1 if days_to_dep < 14 else 0.0) + 0.14 * holiday_flag + (1.0 - comp_ratio) * 0.25 + self.rng.normal(0, 0.03),
-                0.78,
-                1.75,
-            )
-            rows.append(
-                {
-                    "days_to_dep": days_to_dep,
-                    "curr_lf": curr_lf,
-                    "holiday_flag": holiday_flag,
-                    "comp_ratio": comp_ratio,
-                    "optimal_mult": mult,
-                }
-            )
-        df = pd.DataFrame(rows)
+        n_samples = 1000
+        days_to_dep = self.rng.uniform(0, 90, size=n_samples)
+        curr_lf = self.rng.uniform(15, 96, size=n_samples)
+        holiday_flag = self.rng.choice([0, 1], size=n_samples, p=[0.75, 0.25])
+        comp_ratio = self.rng.uniform(0.75, 1.35, size=n_samples)
+        days_boost = np.where(days_to_dep < 5, 0.28, np.where(days_to_dep < 14, 0.1, 0.0))
+        mult = np.clip(
+            0.88 + (curr_lf / 180.0) + days_boost + 0.14 * holiday_flag + (1.0 - comp_ratio) * 0.25 + self.rng.normal(0, 0.03, size=n_samples),
+            0.78,
+            1.75,
+        )
+        df = pd.DataFrame(
+            {
+                "days_to_dep": days_to_dep,
+                "curr_lf": curr_lf,
+                "holiday_flag": holiday_flag,
+                "comp_ratio": comp_ratio,
+                "optimal_mult": mult,
+            }
+        )
         X = df.drop(columns=["optimal_mult"])
         y = df["optimal_mult"]
         X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
@@ -268,9 +278,13 @@ class BharatAviationMLEngine:
             base_monthly_cost_inr * (0.36 * fuel_shocks + 0.24 * fx_shocks + 0.40) + aog_penalties
         )
         cash_12m = starting_cash_inr + monthly_net * 12
+        p10 = float(np.percentile(cash_12m, 10))
+        tail = cash_12m[cash_12m <= p10]
+        cvar_10 = float(np.mean(tail)) if len(tail) > 0 else p10
         return {
             "runs": n_runs,
-            "p10_worst_case_12m_cash_inr": round(float(np.percentile(cash_12m, 10))),
+            "p10_worst_case_12m_cash_inr": round(p10),
+            "cvar_10_expected_shortfall_inr": round(cvar_10),
             "p50_expected_12m_cash_inr": round(float(np.percentile(cash_12m, 50))),
             "p90_best_case_12m_cash_inr": round(float(np.percentile(cash_12m, 90))),
             "probability_cash_below_zero": round(float(np.mean(cash_12m <= 0)), 4),

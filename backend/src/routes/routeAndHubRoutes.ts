@@ -12,12 +12,35 @@ import { recordLedgerEntry } from '../engines/ledgerEngine.js';
 export const routeAndHubRouter = Router();
 
 routeAndHubRouter.get('/', async (_req, res) => {
-  const [routes, airports, simState] = await Promise.all([
-    Route.find().sort({ isInternational: -1, routeCode: 1 }).lean(),
+  const [routes, templateRoutes, airports, simState] = await Promise.all([
+    Route.find({ isActive: true }).sort({ isInternational: -1, routeCode: 1 }).lean(),
+    Route.find({ isActive: false }).sort({ isInternational: -1, routeCode: 1 }).lean(),
     Airport.find().lean(),
     SimulationState.findOne({ key: 'GLOBAL_SIM' }).lean(),
   ]);
-  res.json({ routes, airports, activeHubs: simState?.activeHubs ?? ['DEL', 'BOM', 'BLR'] });
+  res.json({ routes, templateRoutes, airports, activeHubs: simState?.activeHubs ?? ['DEL', 'BOM', 'BLR'] });
+});
+
+routeAndHubRouter.post('/:id/activate', async (req, res) => {
+  const route = await Route.findById(req.params.id);
+  if (!route) {
+    res.status(404).json({ error: 'Route not found' });
+    return;
+  }
+  route.isActive = true;
+  await route.save();
+  await recordLedgerEntry({
+    actorType: 'MD',
+    actorName: 'Managing Director & CEO',
+    section: 'ROUTES',
+    subSection: 'ROUTE_SCHEDULE',
+    direction: 'INFO',
+    amountINR: 0,
+    reason: `Activated route ${route.routeCode} (${route.distanceKm} km)`,
+    mdDecision: 'SELF_EXECUTED',
+    resultSummary: `Route ${route.routeCode} is now active in Routes & Timetable.`,
+  });
+  res.json({ route });
 });
 
 // Hub Chooser: scores DEL, BOM, BLR, HYD on local demand, connecting demand, and airport cost + free slots

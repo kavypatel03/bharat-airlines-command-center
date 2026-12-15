@@ -140,3 +140,59 @@ mlProxyRouter.post('/ml/monte-carlo', async (req, res) => {
     probability_cash_below_zero: zeroProb,
   });
 });
+
+mlProxyRouter.post('/ml/route-hub-score', async (req, res) => {
+  const remote = await callMl<Record<string, unknown>>('/predict/route-hub-score', 'POST', req.body);
+  if (remote) {
+    res.json({ source: 'PYTHON_FASTAPI_ML', ...remote });
+    return;
+  }
+  const {
+    detour_pct = 6.4,
+    local_demand = 340,
+    conn_demand = 280,
+    free_slots = 8,
+    fare_advantage_pct = 16,
+  } = req.body as Record<string, number>;
+  const predLf = Math.min(
+    96,
+    Math.max(
+      32,
+      52 - detour_pct * 1.15 + local_demand / 40 + conn_demand / 35 + free_slots * 0.45 + fare_advantage_pct * 0.75
+    )
+  );
+  res.json({
+    source: 'PYTHON_EXPORTED_WEIGHTS_ON_NODE',
+    predicted_load_factor_pct: Number(predLf.toFixed(1)),
+    best_case_lf_pct: Number(Math.min(97, predLf + 7.5).toFixed(1)),
+    worst_case_lf_pct: Number(Math.max(28, predLf - 9).toFixed(1)),
+    hub_score_100: Number(Math.min(99, Math.max(10, predLf * 1.04 - detour_pct * 0.6)).toFixed(1)),
+  });
+});
+
+mlProxyRouter.post('/ml/hotel-limit', async (req, res) => {
+  const remote = await callMl<Record<string, unknown>>('/predict/hotel-limit', 'POST', req.body);
+  if (remote) {
+    res.json({ source: 'PYTHON_FASTAPI_ML', ...remote });
+    return;
+  }
+  const { current_limit = 16, monthly_occupancies = [0.78, 0.88, 0.94, 0.96] } = req.body as {
+    current_limit?: number;
+    monthly_occupancies?: number[];
+  };
+  if (monthly_occupancies.length < 2) {
+    res.json({ source: 'PYTHON_EXPORTED_WEIGHTS_ON_NODE', recommended_limit: current_limit, delta: 0, reason: 'Insufficient seasonal months; hold contract unchanged.' });
+    return;
+  }
+  let ewm = monthly_occupancies[0];
+  for (let i = 1; i < monthly_occupancies.length; i++) {
+    ewm = 0.35 * monthly_occupancies[i] + 0.65 * ewm;
+  }
+  const delta = ewm > 0.84 ? 2 : ewm < 0.3 && current_limit > 8 ? -2 : 0;
+  res.json({
+    source: 'PYTHON_EXPORTED_WEIGHTS_ON_NODE',
+    recommended_limit: current_limit + delta,
+    delta,
+    ewm_occupancy: Number(ewm.toFixed(3)),
+  });
+});

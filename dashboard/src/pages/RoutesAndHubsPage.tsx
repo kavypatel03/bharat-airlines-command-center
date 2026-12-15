@@ -45,6 +45,7 @@ interface AdvisorSuggestion {
 export const RoutesAndHubsPage: React.FC<{ initialTab: 'ROUTES' | 'HUBS'; onRefreshGlobal: () => void }> = ({ initialTab, onRefreshGlobal }) => {
   const [tab, setTab] = useState<'ROUTES' | 'HUBS' | 'ADVISOR' | 'TRANSIT'>(initialTab);
   const [routes, setRoutes] = useState<RouteRow[]>([]);
+  const [templateRoutes, setTemplateRoutes] = useState<RouteRow[]>([]);
   const [hubScores, setHubScores] = useState<HubScore[]>([]);
   const [activeHubs, setActiveHubs] = useState<string[]>(['DEL', 'BOM', 'BLR']);
   const [suggestions, setSuggestions] = useState<AdvisorSuggestion[]>([]);
@@ -57,20 +58,36 @@ export const RoutesAndHubsPage: React.FC<{ initialTab: 'ROUTES' | 'HUBS'; onRefr
 
   const loadAll = async () => {
     const [rData, hData, advData, schData, fData] = await Promise.all([
-      apiGet<{ routes: RouteRow[]; activeHubs: string[] }>('/routes'),
+      apiGet<{ routes: RouteRow[]; templateRoutes?: RouteRow[]; activeHubs: string[] }>('/routes'),
       apiGet<{ hubScores: HubScore[]; activeHubs: string[] }>('/routes/hubs/scores'),
       apiGet<{ suggestions: AdvisorSuggestion[] }>('/routes/advisor'),
       apiGet<{ banks: typeof banks }>('/routes/schedule'),
       apiGet<{ fleet: typeof fleet }>('/fleet'),
     ]);
     setRoutes(rData.routes);
+    setTemplateRoutes(rData.templateRoutes ?? []);
     setHubScores(hData.hubScores);
     setActiveHubs(hData.activeHubs);
     setSuggestions(advData.suggestions);
     setBanks(schData.banks);
     setFleet(fData.fleet);
-    if (!schedForm.routeId && rData.routes[0]) setSchedForm((p) => ({ ...p, routeId: rData.routes[0]._id }));
-    if (!schedForm.aircraftId && fData.fleet[0]) setSchedForm((p) => ({ ...p, aircraftId: fData.fleet[0]._id }));
+    setSchedForm((p) => ({
+      ...p,
+      routeId: rData.routes.some((r) => r._id === p.routeId) ? p.routeId : (rData.routes[0]?._id ?? ''),
+      aircraftId: fData.fleet.some((f) => f._id === p.aircraftId) ? p.aircraftId : (fData.fleet[0]?._id ?? ''),
+    }));
+  };
+
+  const activateRoute = async (routeId: string, routeCode: string) => {
+    setSchedNotice(null);
+    try {
+      await apiPost(`/routes/${routeId}/activate`, {});
+      setSchedNotice({ ok: true, text: `Activated route ${routeCode}. You can now assign an aircraft and add flight slots.` });
+      await loadAll();
+      onRefreshGlobal();
+    } catch (err) {
+      setSchedNotice({ ok: false, text: (err as Error).message });
+    }
   };
 
   useEffect(() => {
@@ -152,7 +169,11 @@ export const RoutesAndHubsPage: React.FC<{ initialTab: 'ROUTES' | 'HUBS'; onRefr
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
               <input value={schedForm.flightNumber} onChange={(e) => setSchedForm((p) => ({ ...p, flightNumber: e.target.value }))} placeholder="Flight No (BH915)" className="p-2.5 rounded-xl border border-[#C9A24B]/40 bg-transparent" />
               <select value={schedForm.routeId} onChange={(e) => setSchedForm((p) => ({ ...p, routeId: e.target.value }))} className="p-2.5 rounded-xl border border-[#C9A24B]/40 bg-transparent">
-                {routes.map((r) => <option key={r._id} value={r._id} className="text-black">{r.routeCode} ({r.distanceKm} km)</option>)}
+                {routes.length === 0 ? (
+                  <option value="" className="text-black">0 Active Routes (Activate a route below)</option>
+                ) : (
+                  routes.map((r) => <option key={r._id} value={r._id} className="text-black">{r.routeCode} ({r.distanceKm} km)</option>)
+                )}
               </select>
               <select value={schedForm.aircraftId} onChange={(e) => setSchedForm((p) => ({ ...p, aircraftId: e.target.value }))} className="p-2.5 rounded-xl border border-[#C9A24B]/40 bg-transparent">
                 {fleet.length === 0 ? (
@@ -166,26 +187,50 @@ export const RoutesAndHubsPage: React.FC<{ initialTab: 'ROUTES' | 'HUBS'; onRefr
                 <option value="MIDDAY_BANK" className="text-black">Midday Hub Bank</option>
                 <option value="NIGHT_INTL_BANK" className="text-black">Night Intl Hub Bank</option>
               </select>
-              <button onClick={createScheduledFlight} disabled={fleet.length === 0} className="bh-btn-primary py-2.5 font-semibold disabled:opacity-50">Validate &amp; Add Slot</button>
+              <button onClick={createScheduledFlight} disabled={fleet.length === 0 || routes.length === 0} className="bh-btn-primary py-2.5 font-semibold disabled:opacity-50">Validate &amp; Add Slot</button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {routes.map((r) => (
-              <div key={r._id} className="bh-card p-5 space-y-2 text-xs">
-                <div className="flex items-center justify-between">
-                  <span className="font-heading text-xl font-bold">{r.routeCode}</span>
-                  <span className="px-2 py-0.5 rounded-full bg-[#47143D]/10 font-semibold">{r.isDomesticFeeder ? 'Domestic Hub Feeder' : 'International Trunk'}</span>
+          {routes.length === 0 ? (
+            <div className="bh-card p-6 text-xs space-y-2">
+              <div className="font-heading text-lg font-bold">No Active Routes Currently</div>
+              <p className="opacity-75">Your airline has 0 active routes right now. Activate a corridor below or launch one from AI Route Advisor / Boardroom.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {routes.map((r) => (
+                <div key={r._id} className="bh-card p-5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-heading text-xl font-bold">{r.routeCode}</span>
+                    <span className="px-2 py-0.5 rounded-full bg-[#47143D]/10 font-semibold">{r.isDomesticFeeder ? 'Domestic Hub Feeder' : 'International Trunk'}</span>
+                  </div>
+                  <div className="opacity-80">{r.distanceKm} km · {(r.outboundFlightTimeMin / 60).toFixed(1)}h block · Bank: {r.bankWave}</div>
+                  <div className="font-mono-code">Economy Base: {formatINR(r.baseFaresINR.economy)} · Biz: {formatINR(r.baseFaresINR.business)}</div>
+                  <div className="pt-2 border-t border-[#C9A24B]/20">
+                    <strong className="text-[#C9A24B]">Hourly Competitors:</strong>{' '}
+                    {r.competitors.map((c) => `${c.airline} ${c.flightNumber} @ ${c.departureTimeLocal} (${formatINR(c.fareMinINR)})`).join(' · ') || 'None'}
+                  </div>
                 </div>
-                <div className="opacity-80">{r.distanceKm} km · {(r.outboundFlightTimeMin / 60).toFixed(1)}h block · Bank: {r.bankWave}</div>
-                <div className="font-mono-code">Economy Base: {formatINR(r.baseFaresINR.economy)} · Biz: {formatINR(r.baseFaresINR.business)}</div>
-                <div className="pt-2 border-t border-[#C9A24B]/20">
-                  <strong className="text-[#C9A24B]">Hourly Competitors:</strong>{' '}
-                  {r.competitors.map((c) => `${c.airline} ${c.flightNumber} @ ${c.departureTimeLocal} (${formatINR(c.fareMinINR)})`).join(' · ') || 'None'}
-                </div>
+              ))}
+            </div>
+          )}
+
+          {templateRoutes.length > 0 && (
+            <div className="bh-card p-5 space-y-3 text-xs">
+              <h3 className="font-heading text-lg font-bold">Available Corridor Templates ({templateRoutes.length} Inactive)</h3>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {templateRoutes.map((r) => (
+                  <div key={r._id} className="p-3.5 rounded-xl border border-[#C9A24B]/30 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold">{r.routeCode}</div>
+                      <div className="opacity-75">{r.distanceKm} km · {(r.outboundFlightTimeMin / 60).toFixed(1)}h</div>
+                    </div>
+                    <button onClick={() => activateRoute(r._id, r.routeCode)} className="bh-btn-outline px-3 py-1.5 font-semibold">Activate</button>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </div>
+          )}
         </div>
       )}
 

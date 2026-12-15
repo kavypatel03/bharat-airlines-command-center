@@ -322,4 +322,63 @@ describe('Bharat Airlines Core Aviation & Governance Tests', () => {
     expect(cycleRes.body.report.updatedCount).toBe(26);
     expect(cycleRes.body.agents.every((a: { activityLog?: unknown[] }) => (a.activityLog?.length ?? 0) > 0)).toBe(true);
   });
+
+  it('Hides inactive routes in SCRATCH mode and credits cash + revenue on AI lease-out/sale inbox approval', async () => {
+    await request(app).post('/api/v1/sim/reset').send({ mode: 'SCRATCH' });
+
+    const routesRes = await request(app).get('/api/v1/routes');
+    expect(routesRes.status).toBe(200);
+    expect(routesRes.body.routes.length).toBe(0);
+    expect(routesRes.body.templateRoutes.length).toBeGreaterThan(0);
+
+    // Seed equity + lease 1 plane, then approve an AI Lease-Out card
+    await request(app).post('/api/v1/finance/equity').send({
+      roundName: 'Test Seed',
+      instrument: 'SEED_CAPITAL',
+      investorName: 'Promoter',
+      amountRaisedINR: 2500000000,
+      equityDilutedPct: 100,
+    });
+    const acqRes = await request(app).post('/api/v1/fleet/acquire').send({
+      modelCode: 'A320neo',
+      quantity: 1,
+      acquisitionMode: 'LEASED',
+      hubIata: 'DEL',
+      useCheaperVendors: true,
+    });
+    expect(acqRes.status).toBe(201);
+    const reg = acqRes.body.acquiredPlanes[0].registration;
+
+    const beforeOv = await request(app).get('/api/v1/sim/overview');
+    const cashBefore = beforeOv.body.kpis.cashBalanceINR;
+    const revBefore = beforeOv.body.kpis.totalRevenueINR;
+
+    const leaseOutCard = await DecisionInboxItem.create({
+      inboxCode: 'INB-LEASEOUT-TEST',
+      title: `Lease-Out / Sell Proposal: ${reg} (A320neo)`,
+      moduleSection: 'FLEET',
+      urgency: 'MEDIUM',
+      raisedByAgentId: 'agent-fleet',
+      raisedByAgentName: 'Devendra Rao (AI Fleet Advisor)',
+      summary: `Dry lease-out ${reg} for immediate cash inflow.`,
+      amountINR: 93000000,
+      bestCaseINR: 110000000,
+      expectedCaseINR: 93000000,
+      worstCaseINR: 60000000,
+      recommendation: 'Approve Lease-Out',
+      whatNotToDo: 'Leave idle',
+      risks: ['Reduced spare'],
+      ifWaitConsequence: 'Monthly lease burn continues.',
+      actionType: 'FLEET_SELL_OR_LEASE_OUT',
+      actionPayload: { registration: reg, disposition: 'LEASE_OUT' },
+      status: 'PENDING',
+    });
+
+    const execRes = await request(app).post(`/api/v1/inbox/${leaseOutCard._id}/respond`).send({ decision: 'APPROVED' });
+    expect(execRes.status).toBe(200);
+
+    const afterOv = await request(app).get('/api/v1/sim/overview');
+    expect(afterOv.body.kpis.cashBalanceINR).toBeGreaterThan(cashBefore);
+    expect(afterOv.body.kpis.totalRevenueINR).toBeGreaterThan(revBefore);
+  });
 });

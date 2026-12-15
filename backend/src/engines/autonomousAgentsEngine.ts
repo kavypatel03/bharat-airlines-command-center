@@ -11,6 +11,7 @@ import { SafetyLog } from '../models/Operations.js';
 import { Route } from '../models/Route.js';
 import { SimulationState } from '../models/SimulationState.js';
 import { Staff } from '../models/Staff.js';
+import { evaluateTankering } from './aviationMath.js';
 import { recordLedgerEntry } from './ledgerEngine.js';
 import { sseBus } from '../utils/sseBus.js';
 
@@ -203,6 +204,86 @@ export async function executeAllAgentsCycle(
       pricingSummary = `Stimulated demand on ${targetFlight.flightNumber} (${targetFlight.routeCode}): lowered Y1 promo fare by ₹400 at ${avgLoadPct}% SLF.`;
       highlights.push(pricingSummary);
     }
+  } else if ((mode === 'MANUAL' || mode === 'DAILY') && upcomingFlights.length > 0 && avgLoadPct > 82) {
+    const highDemandFlight = upcomingFlights.find((f) => f.fareBuckets?.[0]);
+    if (highDemandFlight) {
+      highDemandFlight.fareBuckets[0].currentPriceINR = Math.min(
+        Math.round(highDemandFlight.fareBuckets[0].basePriceINR * 1.45),
+        highDemandFlight.fareBuckets[0].currentPriceINR + 550
+      );
+      await highDemandFlight.save();
+      autonomousActionsExecuted += 1;
+      pricingSummary = `Yield-protected ${highDemandFlight.flightNumber} (${highDemandFlight.routeCode}): raised Y1 fare by ₹550 at ${avgLoadPct}% SLF.`;
+      highlights.push(pricingSummary);
+    }
+  }
+
+  // 3b. Autonomous Partner/Ancillary Revenue Settlement (when active flights/bookings exist on MANUAL/DAILY)
+  let ancillarySettledINR = 0;
+  if ((mode === 'MANUAL' || mode === 'DAILY') && upcomingFlights.length > 0) {
+    ancillarySettledINR = Math.min(
+      limits?.cateringOrderMaxINR ?? 500000,
+      Math.max(65000, upcomingFlights.length * 14000 + bookings.length * 1800)
+    );
+    await recordLedgerEntry({
+      simDate,
+      actorType: 'AI_AGENT',
+      actorName: 'Sneha Patel & Karan Oberoi (Ancillary & Corporate)',
+      section: 'CORPORATE',
+      subSection: 'ANCILLARIES',
+      direction: 'INFLOW',
+      amountINR: ancillarySettledINR,
+      vendorOrCounterparty: 'Partner Hotels, D2D Shuttle & Corporate GST Desk',
+      reason: `Autonomous ancillary, seat-upsell & hotel commission settlement across ${upcomingFlights.length} scheduled flights`,
+      mdDecision: 'AUTO_WITHIN_LIMIT',
+      approverLevel: 'C_SUITE_AUTO',
+      resultSummary: `Credited ₹${(ancillarySettledINR / 1e5).toFixed(2)} L partner/ancillary revenue to treasury.`,
+    });
+    autonomousActionsExecuted += 1;
+    highlights.push(`Ancillary & Corporate Agents settled ₹${(ancillarySettledINR / 1e5).toFixed(2)} L partner commissions into revenue & cash.`);
+  }
+
+  // 3c. Autonomous Tankering Arbitrage Calculation
+  const tankeringCalc =
+    Number.isFinite(lowestRate) && highestRate > lowestRate
+      ? evaluateTankering({
+          tripFuelLiters: 9200,
+          flightTimeHours: 2.3,
+          maxCapacityLiters: 24210,
+          originPricePerLiterINR: lowestRate,
+          destPricePerLiterINR: highestRate,
+          reserveAndAltLiters: 3200,
+        })
+      : { recommendedTankerLiters: 0, netSavingINR: 0, extraWeightBurnLiters: 0, weightPenaltyPct: 0, formulaNote: '' };
+
+  // 3d. Proactively raise Sell/Lease-Out proposal if aging (>= 18y) or idle tail exists
+  const candidateLeaseOut = fleet.find((a) => a.status === 'ACTIVE' && (a.ageYears >= 18 || (fleet.length >= 2 && upcomingFlights.length === 0)));
+  if (candidateLeaseOut && !pendingInbox.some((i) => i.actionType === 'FLEET_SELL_OR_LEASE_OUT' || i.actionType === 'FLEET_RETIREMENT_PROMPT')) {
+    const depositINR =
+      candidateLeaseOut.monthlyLeaseINR > 0
+        ? candidateLeaseOut.monthlyLeaseINR * 3
+        : Math.round(candidateLeaseOut.currentValuationINR * 0.08);
+    await DecisionInboxItem.create({
+      inboxCode: `INB-FLT-${Date.now().toString().slice(-5)}`,
+      title: `Lease-Out / Sell Proposal: ${candidateLeaseOut.registration} (${candidateLeaseOut.modelCode})`,
+      moduleSection: 'FLEET',
+      urgency: 'MEDIUM',
+      raisedByAgentId: 'agent-fleet',
+      raisedByAgentName: 'Devendra Rao (AI Fleet Advisor)',
+      summary: `${candidateLeaseOut.registration} (${candidateLeaseOut.ageYears.toFixed(1)} yrs) can be dry-leased out or retired for immediate ₹${(depositINR / 1e7).toFixed(2)} Cr inflow.`,
+      amountINR: depositINR,
+      bestCaseINR: Math.round(depositINR * 1.25),
+      expectedCaseINR: depositINR,
+      worstCaseINR: Math.round(depositINR * 0.65),
+      recommendation: `Approve Lease-Out of ${candidateLeaseOut.registration} to boost cash & revenue by ₹${(depositINR / 1e7).toFixed(2)} Cr.`,
+      whatNotToDo: 'Do not keep idle or high-burn tails parked while paying monthly lease/parking fees.',
+      risks: ['Reduced spare tail buffer during peak bank'],
+      ifWaitConsequence: 'Monthly parking and lease burn continues with zero utilization.',
+      actionType: 'FLEET_SELL_OR_LEASE_OUT',
+      actionPayload: { registration: candidateLeaseOut.registration, disposition: 'LEASE_OUT' },
+      status: 'PENDING',
+    });
+    highlights.push(`Fleet Advisor queued Lease-Out / Sale proposal for ${candidateLeaseOut.registration} (+₹${(depositINR / 1e7).toFixed(2)} Cr) in Inbox.`);
   }
 
   // 4. Real Catering Manifest Calculation (only creates cost when passengers are actually booked!)
@@ -295,7 +376,10 @@ export async function executeAllAgentsCycle(
       case 'agent-fuel':
         return {
           action: 'Jet A-1 Arbitrage Scan',
-          summary: `Cheapest station ${bestFuelStation} vs priciest ${worstFuelStation} — tankering window calculated across ${fxRates.length} FX pairs.`,
+          summary:
+            tankeringCalc.recommendedTankerLiters > 0
+              ? `Cheapest ${bestFuelStation} vs ${worstFuelStation}: tanker ${tankeringCalc.recommendedTankerLiters}L for ₹${tankeringCalc.netSavingINR.toLocaleString('en-IN')} net saving/leg.`
+              : `Cheapest station ${bestFuelStation} vs priciest ${worstFuelStation} — tankering window calculated across ${fxRates.length} FX pairs.`,
         };
       case 'agent-pricing':
         return { action: 'Dynamic Fare Engine', summary: pricingSummary };
@@ -311,7 +395,11 @@ export async function executeAllAgentsCycle(
       case 'agent-hotel':
         return {
           action: 'Layover Hotel Block Monitor',
-          summary: `Monitoring ${hotels.length} partner hotels & D2D pickup batches; flagging blocks >85% utilized.`,
+          summary:
+            ancillarySettledINR > 0
+              ? `Settled ₹${(ancillarySettledINR / 1e5).toFixed(2)} L hotel/D2D commissions across ${hotels.length} partner hotels.`
+              : `Monitoring ${hotels.length} partner hotels & D2D pickup batches; flagging blocks >85% utilized.`,
+          amount: ancillarySettledINR,
         };
       case 'agent-corp':
         return {

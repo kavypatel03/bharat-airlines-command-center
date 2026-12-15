@@ -43,6 +43,9 @@ export const AGENT_SEED_ROSTER = [
 ] as const;
 
 export async function tryOllamaText(prompt: string): Promise<string | null> {
+  if (env.isServerless && env.ollamaUrl.includes('127.0.0.1')) {
+    return null; // Skip localhost Ollama probe on serverless deployments
+  }
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1200);

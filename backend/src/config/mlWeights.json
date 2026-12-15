@@ -1,22 +1,22 @@
 {
   "metrics": {
     "customer_choice": {
-      "logistic_regression_accuracy": 0.7828,
-      "logistic_regression_f1": 0.808,
-      "mlp_accuracy": 0.8207,
-      "mlp_f1": 0.844,
-      "samples_trained": 1404,
-      "samples_tested": 396,
+      "logistic_regression_accuracy": 0.8561,
+      "logistic_regression_f1": 0.8746,
+      "mlp_accuracy": 0.8314,
+      "mlp_f1": 0.8473,
+      "samples_trained": 1872,
+      "samples_tested": 528,
       "provenance": "SIMULATED_SYNTHETIC_CHOICE_BENCHMARK"
     },
     "route_hub_scorer": {
-      "xgboost_mae_lf_pct": 3.71,
-      "xgboost_r2": 0.8946,
-      "samples_trained": 720
+      "xgboost_mae_lf_pct": 3.31,
+      "xgboost_r2": 0.8889,
+      "samples_trained": 960
     },
     "dynamic_pricing": {
-      "ridge_mae_multiplier": 0.0433,
-      "ridge_r2": 0.8834
+      "ridge_mae_multiplier": 0.0513,
+      "ridge_r2": 0.8536
     },
     "invoice_auditor": {
       "model": "IsolationForest",
@@ -40,33 +40,33 @@
       "celebration_perk"
     ],
     "scaler_mean": [
-      1.050683,
-      0.083131,
-      44.263316,
-      0.46108,
-      0.100427
+      1.049686,
+      0.071603,
+      44.57514,
+      0.456736,
+      0.094017
     ],
     "scaler_scale": [
-      0.231897,
-      0.514848,
-      26.145219,
-      0.19202,
-      0.300569
+      0.232852,
+      0.511544,
+      26.061123,
+      0.195106,
+      0.291852
     ],
     "coef": [
-      0.101192,
-      0.269467,
-      -0.340018,
-      0.378304,
-      -0.319208,
-      0.29603,
-      -1.899273,
-      1.151817,
-      -0.217146,
-      0.444227,
-      0.751728
+      -0.073146,
+      0.149758,
+      -0.056159,
+      0.14681,
+      0.133279,
+      0.088437,
+      -1.892091,
+      1.122284,
+      -0.314852,
+      0.716823,
+      0.564089
     ],
-    "intercept": 0.497969
+    "intercept": 0.450939
   },
   "dynamic_pricing": {
     "features": [
@@ -76,23 +76,23 @@
       "comp_ratio"
     ],
     "scaler_mean": [
-      45.802305,
-      56.521826,
-      0.28125,
-      1.040654
+      45.425453,
+      55.102737,
+      0.26875,
+      1.048467
     ],
     "scaler_scale": [
-      25.967701,
-      23.05484,
-      0.449609,
-      0.174216
+      26.022147,
+      23.853336,
+      0.44331,
+      0.167264
     ],
     "coef": [
-      -0.037105,
-      0.126245,
-      0.060378,
-      -0.046232
+      -0.039351,
+      0.130792,
+      0.062722,
+      -0.037589
     ],
-    "intercept": 1.250382
+    "intercept": 1.235843
   }
 }

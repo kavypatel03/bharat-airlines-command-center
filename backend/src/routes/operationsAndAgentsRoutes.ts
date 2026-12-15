@@ -327,25 +327,7 @@ operationsAndAgentsRouter.post('/inbox/:id/respond', async (req, res) => {
 
   let executionSummary = `Recorded MD response (${decision}).`;
   let bankLoanStatus: 'APPROVED' | 'APPROVED_HIGHER_RATE' | 'REJECTED' | undefined;
-  const selfLoggingActions = new Set([
-    'DAY0_SEED_CAPITAL',
-    'BOARDROOM_SEED_EQUITY',
-    'SEED_CAPITAL',
-    'LOAN_APPLICATION',
-    'DAY0_LOAN',
-    'CASH_RUNWAY_ALERT',
-    'DAY0_FIRST_AIRCRAFT',
-    'BOARDROOM_FLEET_ORDER',
-    'ACQUIRE_FLEET',
-    'DAY0_HIRE_CREW',
-    'BOARDROOM_CREW_HIRE',
-    'HIRE_CREW',
-    'FLEET_RETIREMENT_PROMPT',
-    'MAINTENANCE_ESCALATION',
-  ]);
-  const isLoanTitle = /bank loan|working[- ]capital loan|loan application/i.test(item.title) && item.moduleSection === 'FINANCE';
-  const alreadyRecordedMonetaryLedger =
-    (decision === 'APPROVED' || decision === 'CHANGED') && (selfLoggingActions.has(item.actionType) || isLoanTitle);
+  let alreadyRecordedMonetaryLedger = false;
 
   if (decision === 'APPROVED' || decision === 'CHANGED') {
     const execRes = await executeApprovedInboxDecision({
@@ -360,6 +342,7 @@ operationsAndAgentsRouter.post('/inbox/:id/respond', async (req, res) => {
     }
     executionSummary = execRes.executionSummary;
     bankLoanStatus = execRes.bankLoanStatus;
+    alreadyRecordedMonetaryLedger = Boolean(execRes.recordedMonetaryLedger);
   }
 
   item.status = decision;

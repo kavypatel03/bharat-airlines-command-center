@@ -18,6 +18,7 @@ export interface InboxExecutionResult {
   preconditionFailed?: boolean;
   statusCode?: number;
   bankLoanStatus?: 'APPROVED' | 'APPROVED_HIGHER_RATE' | 'REJECTED';
+  recordedMonetaryLedger?: boolean;
 }
 
 async function logAgentExecution(agentIds: string[], action: string, summary: string, amountINR = 0) {
@@ -132,7 +133,7 @@ export async function executeApprovedInboxDecision(params: {
     const summary = `Injected ₹${(raiseINR / 1e7).toFixed(1)} Cr Seed Equity into Cash Reserve. Aircraft leasing & crew hiring are now unlocked.`;
     await logAgentExecution(['csuite-cfo', 'agent-cashflow', 'agent-fundraising', 'agent-investor'], `Inbox Seed Capital (${item.inboxCode})`, summary, raiseINR);
     sseBus.emit('agent.activity', { message: summary });
-    return { executionSummary: summary, actionSucceeded: true };
+    return { executionSummary: summary, actionSucceeded: true, recordedMonetaryLedger: true };
   }
 
   // 2. Bank Loan Submission to Independent AI Bank (RBI Norms Preserved)
@@ -177,6 +178,7 @@ export async function executeApprovedInboxDecision(params: {
       executionSummary: summary,
       actionSucceeded: true,
       bankLoanStatus: bankDecisionStatus,
+      recordedMonetaryLedger: true,
     };
   }
 
@@ -256,7 +258,7 @@ export async function executeApprovedInboxDecision(params: {
     const summary = `Leased & inducted ${registration} (${spec.modelCode}, ${totalSeats} seats) at ${hubIata} for ₹${(upfrontINR / 1e7).toFixed(2)} Cr upfront.`;
     await logAgentExecution(['agent-fleet', 'csuite-cco', 'csuite-cso'], `Inducted ${registration}`, summary, upfrontINR);
     sseBus.emit('agent.activity', { message: summary });
-    return { executionSummary: summary, actionSucceeded: true };
+    return { executionSummary: summary, actionSucceeded: true, recordedMonetaryLedger: true };
   }
 
   // 4. Hire Launch Crew Cohort (Captains, First Officers, Cabin Crew, CAR-145 LAME)
@@ -339,7 +341,7 @@ export async function executeApprovedInboxDecision(params: {
     const summary = `Hired 9x launch crew (2 Captains, 2 FOs, 4 Cabin Crew, 1 LAME Engineer) rated for ${aircraftType} at ${baseIata}.`;
     await logAgentExecution(['agent-hr', 'csuite-chro', 'agent-roster'], `Hired ${aircraftType} Crew`, summary, cohortCostINR);
     sseBus.emit('agent.activity', { message: summary });
-    return { executionSummary: summary, actionSucceeded: true };
+    return { executionSummary: summary, actionSucceeded: true, recordedMonetaryLedger: true };
   }
 
   // 5. Route Activation / Launch Schedule
@@ -401,29 +403,41 @@ export async function executeApprovedInboxDecision(params: {
     }
   }
 
-  // 6. Aging Aircraft Retirement / Sale
-  if (item.actionType === 'FLEET_RETIREMENT_PROMPT') {
-    const reg = String(payload.registration ?? 'VT-BHF');
-    const ac = await Aircraft.findOne({ registration: reg, status: { $ne: 'RETIRED' } });
+  // 6. Aging Aircraft Retirement / Sale / Lease-Out
+  const isFleetSellOrLeaseOut =
+    item.actionType === 'FLEET_RETIREMENT_PROMPT' ||
+    item.actionType === 'FLEET_SELL_OR_LEASE_OUT' ||
+    /\b(sell|lease\s*out|sublease|retire)\b/i.test(item.title);
+  if (isFleetSellOrLeaseOut) {
+    const reg = String(payload.registration ?? '');
+    const ac = reg
+      ? await Aircraft.findOne({ registration: reg, status: { $nin: ['RETIRED', 'LEASED_OUT'] } })
+      : await Aircraft.findOne({ status: { $nin: ['RETIRED', 'LEASED_OUT'] } }).sort({ ageYears: -1 });
     if (ac) {
-      const proceedsINR = Math.round(ac.currentValuationINR * 0.72);
-      ac.status = 'RETIRED';
+      const isLeaseOut =
+        String(payload.disposition ?? '').toUpperCase() === 'LEASE_OUT' ||
+        /\blease\s*out|sublease\b/i.test(item.title);
+      const proceedsINR = isLeaseOut
+        ? Math.max(5000000, Math.round(modifiedAmountINR ?? (ac.monthlyLeaseINR > 0 ? ac.monthlyLeaseINR * 3 : ac.currentValuationINR * 0.08)))
+        : Math.max(10000000, Math.round(modifiedAmountINR ?? ac.currentValuationINR * 0.72));
+      ac.status = isLeaseOut ? 'LEASED_OUT' : 'RETIRED';
       await ac.save();
       await recordLedgerEntry({
         actorType: 'MD',
         actorName: 'Managing Director & CEO',
         section: 'FLEET',
-        subSection: 'AIRCRAFT_PURCHASES',
+        subSection: isLeaseOut ? 'LEASES' : 'AIRCRAFT_PURCHASES',
         direction: 'INFLOW',
         amountINR: proceedsINR,
-        vendorOrCounterparty: 'Secondary Aircraft Market Buyer',
-        reason: `Retired & sold aging tail ${reg} per Inbox approval (${item.inboxCode})`,
+        vendorOrCounterparty: isLeaseOut ? 'Dry-Lease Lessee Carrier' : 'Secondary Aircraft Market Buyer',
+        reason: `${isLeaseOut ? 'Leased out' : 'Retired & sold'} ${ac.registration} (${ac.modelCode}) per Inbox approval (${item.inboxCode})`,
         mdDecision: decision,
-        resultSummary: `Retired ${reg} and credited ₹${(proceedsINR / 1e7).toFixed(2)} Cr residual sale value.`,
+        resultSummary: `${isLeaseOut ? 'Leased out' : 'Sold'} ${ac.registration} and credited ₹${(proceedsINR / 1e7).toFixed(2)} Cr to cash & revenue.`,
       });
-      const summary = `Retired ${reg} and credited ₹${(proceedsINR / 1e7).toFixed(2)} Cr sale proceeds to treasury.`;
-      await logAgentExecution(['agent-fleet', 'csuite-cfo'], `Retired ${reg}`, summary, proceedsINR);
-      return { executionSummary: summary, actionSucceeded: true };
+      const summary = `${isLeaseOut ? 'Leased out' : 'Sold/retired'} ${ac.registration} (${ac.modelCode}) and credited ₹${(proceedsINR / 1e7).toFixed(2)} Cr to treasury & revenue.`;
+      await logAgentExecution(['agent-fleet', 'csuite-cfo'], `${isLeaseOut ? 'Leased out' : 'Retired'} ${ac.registration}`, summary, proceedsINR);
+      sseBus.emit('agent.activity', { message: summary });
+      return { executionSummary: summary, actionSucceeded: true, recordedMonetaryLedger: true };
     }
   }
 
@@ -465,12 +479,54 @@ export async function executeApprovedInboxDecision(params: {
         });
         const summary = `Cleared CAR-145 maintenance on ${ac.registration} (₹${(checkCost / 1e5).toFixed(1)} L); tail is ACTIVE.`;
         await logAgentExecution(['agent-maint', 'csuite-cso'], `Cleared MRO ${ac.registration}`, summary, checkCost);
-        return { executionSummary: summary, actionSucceeded: true };
+        return { executionSummary: summary, actionSucceeded: true, recordedMonetaryLedger: true };
       }
     }
   }
 
-  // Generic audit acknowledgment fallback for informational/advisory directives
+  // Generic monetary or informational directive execution
+  const directiveAmount = Math.round(modifiedAmountINR ?? (item.amountINR || 0));
+  const isRevenueDirective =
+    directiveAmount > 0 &&
+    (/\b(sell|sale|lease\s*out|revenue|rebate|recover|commission|ancillary|saving|profit|yield)\b/i.test(
+      `${item.title} ${item.summary}`
+    ) ||
+      item.expectedCaseINR > 0);
+  const isSpendDirective =
+    directiveAmount > 0 &&
+    !isRevenueDirective &&
+    /\b(spend|cost|campaign|audit|upgrade|purchase|pay|fee|training)\b/i.test(`${item.title} ${item.summary}`);
+
+  if (isRevenueDirective || isSpendDirective) {
+    if (isSpendDirective && currentCash < directiveAmount) {
+      return {
+        executionSummary: `Cannot execute "${item.title}": Cash ₹${(currentCash / 1e7).toFixed(2)} Cr is below required ₹${(directiveAmount / 1e7).toFixed(2)} Cr.`,
+        actionSucceeded: false,
+        preconditionFailed: true,
+        statusCode: 400,
+      };
+    }
+    const dir = isRevenueDirective ? 'INFLOW' : 'OUTFLOW';
+    await recordLedgerEntry({
+      actorType: 'MD',
+      actorName: 'Managing Director & CEO',
+      section: item.moduleSection === 'ROUTES' ? 'ROUTES' : item.moduleSection === 'FLEET' ? 'FLEET' : 'FINANCE',
+      subSection: item.moduleSection === 'ROUTES' ? 'ROUTE_SCHEDULE' : item.moduleSection === 'FLEET' ? 'FLEET_DECISION' : 'AUDIT_NOTES',
+      direction: dir,
+      amountINR: directiveAmount,
+      vendorOrCounterparty: item.raisedByAgentName,
+      reason: `Executed AI Directive [${decision}]: ${item.title}`,
+      mdDecision: decision,
+      resultSummary: `${dir === 'INFLOW' ? 'Credited' : 'Debited'} ₹${(directiveAmount / 1e7).toFixed(2)} Cr via AI Directive (${item.inboxCode}).`,
+    });
+    const execSummary = `Executed "${item.title}" (${dir === 'INFLOW' ? '+' : '-'}₹${(directiveAmount / 1e7).toFixed(2)} Cr) and updated treasury & P&L.`;
+    if (item.raisedByAgentId) {
+      await logAgentExecution([item.raisedByAgentId], `Executed ${item.actionType}`, execSummary, directiveAmount);
+    }
+    sseBus.emit('agent.activity', { message: execSummary });
+    return { executionSummary: execSummary, actionSucceeded: true, recordedMonetaryLedger: true };
+  }
+
   const genericSummary = `Directive "${item.title}" acknowledged (${decision}) and assigned to ${item.raisedByAgentName}.`;
   if (item.raisedByAgentId) {
     await logAgentExecution([item.raisedByAgentId], `MD ${decision} Directive`, genericSummary, 0);

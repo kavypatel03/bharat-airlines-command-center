@@ -25,7 +25,7 @@ const TURNAROUND_SEQUENCE: Array<{ name: TurnaroundStepName; durationMin: number
 
 const SIM_MINUTES_PER_TICK: Record<SimSpeedMode, number> = {
   PAUSED: 0,
-  REALTIME: 1, // 1 real 5s pulse = 1 sim minute for smooth live observation
+  REALTIME: 1 / 12, // 1:1 real-time: 5s wall tick = 5s simulated time
   HOUR_PER_TICK: 60,
   DAY_PER_TICK: 1440,
   WEEK_PER_TICK: 10080,
@@ -42,14 +42,24 @@ export async function advanceSimulationStep(overrideMinutes?: number) {
     const simState = await SimulationState.findOne({ key: 'GLOBAL_SIM' });
     if (!simState) return null;
 
-    const advanceMinutes = overrideMinutes ?? SIM_MINUTES_PER_TICK[simState.speedMode];
-    if (advanceMinutes <= 0) return simState;
+    const nowWall = new Date();
+    let advanceMs = 0;
+    if (overrideMinutes !== undefined) {
+      advanceMs = overrideMinutes * 60000;
+    } else if (simState.speedMode === 'REALTIME') {
+      const lastWallMs = simState.lastWallTickAt ? new Date(simState.lastWallTickAt).getTime() : nowWall.getTime() - 5000;
+      const elapsedWallMs = Math.max(1000, Math.min(3600000, nowWall.getTime() - lastWallMs));
+      advanceMs = elapsedWallMs; // Exact 1:1 real-time progression
+    } else {
+      advanceMs = SIM_MINUTES_PER_TICK[simState.speedMode] * 60000;
+    }
+    if (advanceMs <= 0) return simState;
 
     const prevTime = new Date(simState.simTime);
-    const nextTime = new Date(prevTime.getTime() + advanceMinutes * 60000);
+    const nextTime = new Date(prevTime.getTime() + advanceMs);
     simState.simTime = nextTime;
     simState.tickCount += 1;
-    simState.lastWallTickAt = new Date();
+    simState.lastWallTickAt = nowWall;
 
     const [airports, flights] = await Promise.all([
       Airport.find().lean(),
@@ -276,8 +286,8 @@ export async function catchUpSimulationIfNeeded() {
   if (!simState || simState.speedMode === 'PAUSED') return null;
 
   const lastWall = simState.lastWallTickAt ? new Date(simState.lastWallTickAt).getTime() : Date.now();
-  const elapsedMinutes = Math.floor((Date.now() - lastWall) / 60000);
-  if (elapsedMinutes < 1) return null;
+  const elapsedMinutes = (Date.now() - lastWall) / 60000;
+  if (elapsedMinutes < 0.25) return null;
 
   const speedMultiplier =
     simState.speedMode === 'REALTIME'
@@ -291,6 +301,6 @@ export async function catchUpSimulationIfNeeded() {
             : 8640;
 
   // Cap catch-up per invocation at 7200 sim minutes (5 days) to stay well under serverless timeout
-  const simMinutesToAdvance = Math.min(7200, Math.max(1, elapsedMinutes * speedMultiplier));
+  const simMinutesToAdvance = Math.min(7200, elapsedMinutes * speedMultiplier);
   return advanceSimulationStep(simMinutesToAdvance);
 }
