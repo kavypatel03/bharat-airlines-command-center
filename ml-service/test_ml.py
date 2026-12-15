@@ -36,3 +36,26 @@ def test_customer_choice_and_monte_carlo():
     assert mc.status_code == 200
     d = mc.json()
     assert d["p90_best_case_12m_cash_inr"] >= d["p50_expected_12m_cash_inr"] >= d["p10_worst_case_12m_cash_inr"]
+
+
+def test_route_hub_score_and_hotel_limit():
+    r = client.post(
+        "/predict/route-hub-score",
+        json={
+            "direct_km": 10500,
+            "detour_pct": 6.4,
+            "local_demand": 340,
+            "conn_demand": 280,
+            "free_slots": 8,
+            "fare_advantage_pct": 16,
+        },
+    )
+    assert r.status_code == 200
+    assert 20.0 <= r.json()["predicted_load_factor_pct"] <= 99.0
+
+    h = client.post(
+        "/predict/hotel-limit",
+        json={"current_limit": 16, "monthly_occupancies": [0.78, 0.88, 0.94, 0.96]},
+    )
+    assert h.status_code == 200
+    assert h.json()["recommended_limit"] == 18

@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-import torch
-import torch.nn as nn
 import xgboost as xgb
 from sklearn.ensemble import IsolationForest
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import accuracy_score, f1_score, mean_absolute_error, r2_score
 from sklearn.model_selection import train_test_split
+from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from sklearn.compose import ColumnTransformer
@@ -22,24 +21,6 @@ SEGMENT_PROFILES = {
     "TOURIST": {"budget_inr": 44000, "price_weight": 0.49, "service_weight": 0.35, "time_weight": 0.16, "loyalty": 0.35},
     "MIGRANT_WORKER": {"budget_inr": 17500, "price_weight": 0.82, "service_weight": 0.10, "time_weight": 0.08, "loyalty": 0.40},
 }
-
-
-class ChoiceUtilityNet(nn.Module):
-    """Lightweight PyTorch neural choice scorer complementing scikit-learn LogisticRegression."""
-
-    def __init__(self, in_features: int) -> None:
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(in_features, 24),
-            nn.ReLU(),
-            nn.Dropout(0.1),
-            nn.Linear(24, 12),
-            nn.ReLU(),
-            nn.Linear(12, 1),
-        )
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.net(x)
 
 
 class BharatAviationMLEngine:
@@ -103,32 +84,27 @@ class BharatAviationMLEngine:
         self.choice_pipeline.fit(X_train, y_train)
         lr_preds = self.choice_pipeline.predict(X_test)
 
-        # Also train PyTorch neural choice net on transformed features
-        X_train_t = torch.tensor(self.choice_pipeline.named_steps["pre"].transform(X_train), dtype=torch.float32)
-        y_train_t = torch.tensor(y_train, dtype=torch.float32).unsqueeze(1)
-        X_test_t = torch.tensor(self.choice_pipeline.named_steps["pre"].transform(X_test), dtype=torch.float32)
+        # Also train a lightweight neural MLP classifier on transformed features
+        pre_step = self.choice_pipeline.named_steps["pre"]
+        X_train_t = pre_step.transform(X_train)
+        X_test_t = pre_step.transform(X_test)
 
-        torch.manual_seed(42)
-        self.choice_torch_net = ChoiceUtilityNet(X_train_t.shape[1])
-        opt = torch.optim.Adam(self.choice_torch_net.parameters(), lr=0.02)
-        loss_fn = nn.BCEWithLogitsLoss()
-        self.choice_torch_net.train()
-        for _ in range(90):
-            opt.zero_grad()
-            loss = loss_fn(self.choice_torch_net(X_train_t), y_train_t)
-            loss.backward()
-            opt.step()
-
-        self.choice_torch_net.eval()
-        with torch.no_grad():
-            torch_probs = torch.sigmoid(self.choice_torch_net(X_test_t)).squeeze(1).numpy()
-        torch_preds = (torch_probs >= 0.5).astype(int)
+        self.choice_mlp = MLPClassifier(
+            hidden_layer_sizes=(24, 12),
+            activation="relu",
+            solver="adam",
+            learning_rate_init=0.02,
+            max_iter=200,
+            random_state=42,
+        )
+        self.choice_mlp.fit(X_train_t, y_train)
+        mlp_preds = self.choice_mlp.predict(X_test_t)
 
         self.model_metrics["customer_choice"] = {
             "logistic_regression_accuracy": round(float(accuracy_score(y_test, lr_preds)), 4),
             "logistic_regression_f1": round(float(f1_score(y_test, lr_preds)), 4),
-            "pytorch_mlp_accuracy": round(float(accuracy_score(y_test, torch_preds)), 4),
-            "pytorch_mlp_f1": round(float(f1_score(y_test, torch_preds)), 4),
+            "mlp_accuracy": round(float(accuracy_score(y_test, mlp_preds)), 4),
+            "mlp_f1": round(float(f1_score(y_test, mlp_preds)), 4),
             "samples_trained": len(X_train),
             "samples_tested": len(X_test),
             "provenance": "SIMULATED_SYNTHETIC_CHOICE_BENCHMARK",
@@ -235,9 +211,8 @@ class BharatAviationMLEngine:
             ]
         )
         lr_prob = float(self.choice_pipeline.predict_proba(row)[0][1])
-        X_t = torch.tensor(self.choice_pipeline.named_steps["pre"].transform(row), dtype=torch.float32)
-        with torch.no_grad():
-            nn_prob = float(torch.sigmoid(self.choice_torch_net(X_t)).item())
+        X_t = self.choice_pipeline.named_steps["pre"].transform(row)
+        nn_prob = float(self.choice_mlp.predict_proba(X_t)[0][1])
         blended = round((lr_prob + nn_prob) / 2.0, 4)
         return {
             "segment": segment,
@@ -247,7 +222,7 @@ class BharatAviationMLEngine:
                 "expected_prob": blended,
                 "best_case_prob": round(min(0.98, blended + 0.09), 4),
             },
-            "models_detail": {"logistic_prob": round(lr_prob, 4), "pytorch_mlp_prob": round(nn_prob, 4)},
+            "models_detail": {"logistic_prob": round(lr_prob, 4), "mlp_prob": round(nn_prob, 4)},
             "provenance": "SIMULATED_ML_MODEL",
         }
 

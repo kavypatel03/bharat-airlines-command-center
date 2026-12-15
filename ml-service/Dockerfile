@@ -2,7 +2,7 @@ FROM python:3.12-slim
 
 WORKDIR /app
 COPY pyproject.toml ./
-RUN pip install --no-cache-dir uv && uv pip install --system --no-cache fastapi uvicorn[standard] pydantic numpy pandas scikit-learn xgboost torch
+RUN pip install --no-cache-dir uv && uv pip install --system --no-cache fastapi "uvicorn[standard]" pydantic numpy pandas scikit-learn xgboost-cpu
 COPY app ./app
 
 EXPOSE 8000

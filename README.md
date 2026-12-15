@@ -4,7 +4,7 @@ Standalone Airline Backend Simulator, Python Machine Learning Microservice, and 
 
 ## Architecture
 - `backend/`: Node.js 24 + TypeScript + Express 5 + Mongoose 9 + MongoDB (with Vercel Serverless `api/index.ts`, Catch-Up 24/7 Simulation Clock & `/api/v1/sim/cron-tick`)
-- `ml-service/`: Python 3.12 (`uv`) + FastAPI + PyTorch + XGBoost + scikit-learn (`Dockerfile` + `render.yaml` for free cloud deployment, plus trained weights exported to `backend/src/config/mlWeights.json` for zero-cold-start Vercel Node inference)
+- `ml-service/`: Python 3.12 (`uv`) + FastAPI + scikit-learn + XGBoost (`xgboost-cpu` on Linux/Windows so the Vercel Python bundle stays under 500 MB, plus trained weights exported to `backend/src/config/mlWeights.json` for zero-cold-start fallback)
 - `dashboard/`: React 19 + Vite 8 + Tailwind CSS v4 + Recharts + Leaflet + Web Speech API
 - `shared/`: Canonical `#47143D` / `#C9A24B` / `#F8F3E8` theme, SVG logo (`भारत AIRLINES`), and REST API contract
 

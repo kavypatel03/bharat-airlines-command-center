@@ -5,23 +5,26 @@ import mlWeights from '../config/mlWeights.json' with { type: 'json' };
 export const mlProxyRouter = Router();
 
 async function callMl<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T | null> {
-  if (env.isServerless && env.mlServiceUrl.includes('127.0.0.1')) {
+  const mlBaseUrl = (process.env.ML_SERVICE_URL || env.mlServiceUrl).trim();
+  if (env.isServerless && (!mlBaseUrl || mlBaseUrl.includes('127.0.0.1'))) {
     return null; // Skip localhost probe on serverless cloud deployments
   }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
-    const res = await fetch(`${env.mlServiceUrl}${path}`, {
+    const targetUrl = new URL(path.replace(/^\//, ''), mlBaseUrl.endsWith('/') ? mlBaseUrl : `${mlBaseUrl}/`).toString();
+    const res = await fetch(targetUrl, {
       method,
       headers: { 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
-    clearTimeout(timer);
     if (!res.ok) return null;
     return (await res.json()) as T;
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

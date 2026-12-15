@@ -3,8 +3,8 @@
     "customer_choice": {
       "logistic_regression_accuracy": 0.7828,
       "logistic_regression_f1": 0.808,
-      "pytorch_mlp_accuracy": 0.8182,
-      "pytorch_mlp_f1": 0.84,
+      "mlp_accuracy": 0.8207,
+      "mlp_f1": 0.844,
       "samples_trained": 1404,
       "samples_tested": 396,
       "provenance": "SIMULATED_SYNTHETIC_CHOICE_BENCHMARK"

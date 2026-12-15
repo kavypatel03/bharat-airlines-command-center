@@ -77,12 +77,13 @@ export function createApp() {
   return app;
 }
 
+const app = createApp();
+
 async function bootstrap() {
   await connectDatabase();
   await seedDatabaseIfEmpty(false);
   startSimulationLoop();
 
-  const app = createApp();
   app.listen(env.port, () => {
     logger.info(`Bharat Airlines Command Center Backend listening on http://localhost:${env.port}`);
   });
@@ -94,3 +95,5 @@ if (process.env.NODE_ENV !== 'test' && !env.isServerless) {
     process.exit(1);
   });
 }
+
+export default app;

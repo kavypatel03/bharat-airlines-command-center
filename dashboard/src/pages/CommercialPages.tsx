@@ -79,7 +79,7 @@ export const CommercialPages: React.FC<{ activeSection: 'PRICING' | 'BOOKINGS' |
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h1 className="font-heading text-3xl font-bold">Pricing, Segments &amp; Python ML Accuracy</h1>
-              <p className="text-xs opacity-75">6-segment customer choice simulator (PyTorch + Scikit-Learn) with uncertainty bands.</p>
+              <p className="text-xs opacity-75">6-segment customer choice simulator (Neural MLP + Logistic Regression) with uncertainty bands.</p>
             </div>
             <ProvenanceBadge type="SIMULATED" />
           </div>
@@ -106,7 +106,7 @@ export const CommercialPages: React.FC<{ activeSection: 'PRICING' | 'BOOKINGS' |
               {mlMetrics && (
                 <div className="p-3 rounded-xl bg-black/5 dark:bg-white/5 text-xs space-y-1">
                   <div className="font-bold text-[#C9A24B]">Model Validation Accuracy ({mlMetrics.source})</div>
-                  <div>Customer Choice LogReg Acc: {String(mlMetrics.models?.customer_choice?.logistic_regression_accuracy ?? 'N/A')} · PyTorch MLP Acc: {String(mlMetrics.models?.customer_choice?.pytorch_mlp_accuracy ?? 'N/A')}</div>
+                  <div>Customer Choice LogReg Acc: {String(mlMetrics.models?.customer_choice?.logistic_regression_accuracy ?? 'N/A')} · Neural MLP Acc: {String(mlMetrics.models?.customer_choice?.mlp_accuracy ?? mlMetrics.models?.customer_choice?.pytorch_mlp_accuracy ?? 'N/A')}</div>
                   <div>Route Hub XGBoost R²: {String(mlMetrics.models?.route_hub_scorer?.xgboost_r2 ?? 'N/A')} · Dynamic Pricing R²: {String(mlMetrics.models?.dynamic_pricing?.ridge_r2 ?? 'N/A')}</div>
                 </div>
               )}
