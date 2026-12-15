@@ -32,6 +32,21 @@ export function createApp() {
   );
   app.use(express.json({ limit: '2mb' }));
 
+  app.use((_req, res, next) => {
+    if (env.nodeEnv === 'production' && env.productionConfigErrors.length > 0) {
+      logger.error(
+        { missingSettings: env.productionConfigErrors },
+        'Production backend configuration is incomplete'
+      );
+      res.status(503).json({
+        error: 'Backend production configuration is incomplete.',
+        missingSettings: env.productionConfigErrors,
+      });
+      return;
+    }
+    next();
+  });
+
   // Ensure MongoDB connection, initial seed, and 24/7 elapsed-time catch-up in serverless Vercel
   app.use(async (req, _res, next) => {
     if (process.env.NODE_ENV === 'test') {
@@ -78,6 +93,9 @@ export function createApp() {
 const app = createApp();
 
 async function bootstrap() {
+  if (env.productionConfigErrors.length > 0) {
+    throw new Error(`Production backend configuration is incomplete: ${env.productionConfigErrors.join(', ')}`);
+  }
   await connectDatabase();
   await seedDatabaseIfEmpty(false);
   startSimulationLoop();

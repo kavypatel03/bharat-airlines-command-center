@@ -14,14 +14,19 @@ async function requestJson<T>(path: string, method: 'GET' | 'POST' | 'PATCH', in
   } catch (error) {
     const detail = error instanceof Error ? ` ${error.message}` : '';
     throw new Error(
-      `Could not connect to the backend at ${API_BASE}.${detail} Verify the backend deployment and the dashboard's VITE_API_URL setting.`
+      `Could not connect to the backend at ${API_BASE}.${detail} Verify the backend deployment, VITE_API_URL, and that the dashboard origin is listed in backend CORS_ORIGINS.`
     );
   }
 
   const contentType = res.headers.get('content-type') ?? '';
   if (!contentType.toLowerCase().includes('application/json')) {
+    if (res.status >= 500) {
+      throw new Error(
+        `The backend returned a non-JSON HTTP ${res.status} for ${method} ${path}. This indicates a backend startup/runtime failure; check the backend host's runtime logs for missing environment variables, database/seed errors, or a function crash. Verify VITE_API_URL only if the request is reaching the wrong deployment.`
+      );
+    }
     throw new Error(
-      `The backend returned a non-JSON response (HTTP ${res.status}) for ${method} ${path}. This usually means VITE_API_URL is missing or points to the dashboard instead of the backend. Set it to the backend URL ending in /api/v1, then redeploy the dashboard.`
+      `The backend returned a non-JSON HTTP ${res.status} for ${method} ${path}. This usually means VITE_API_URL or the deployment rewrite points to the dashboard instead of the backend. Set it to the backend URL ending in /api/v1, then redeploy the dashboard.`
     );
   }
 

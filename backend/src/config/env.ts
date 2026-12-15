@@ -21,12 +21,13 @@ const corsOrigins = (process.env.CORS_ORIGINS ?? defaultCorsOrigins)
   .map((origin) => origin.replace(/\/+$/, ''))
   .filter(Boolean);
 
+const productionConfigErrors: string[] = [];
 if (nodeEnv === 'production') {
-  if (!mongodbUri) throw new Error('MONGODB_URI must be configured in production.');
-  if (jwtSecret.length < 32) throw new Error('JWT_SECRET must be at least 32 characters in production.');
-  if (cronSecret.length < 32) throw new Error('CRON_SECRET must be at least 32 characters in production.');
-  if (corsOrigins.length === 0) throw new Error('CORS_ORIGINS must contain the deployed dashboard origin in production.');
-  if (corsOrigins.includes('*')) throw new Error('CORS_ORIGINS must list explicit origins; wildcard CORS is not allowed in production.');
+  if (!mongodbUri) productionConfigErrors.push('MONGODB_URI');
+  if (jwtSecret.length < 32) productionConfigErrors.push('JWT_SECRET (at least 32 characters)');
+  if (cronSecret.length < 32) productionConfigErrors.push('CRON_SECRET (at least 32 characters)');
+  if (corsOrigins.length === 0) productionConfigErrors.push('CORS_ORIGINS (deployed frontend origins)');
+  if (corsOrigins.includes('*')) productionConfigErrors.push('CORS_ORIGINS (explicit origins; wildcard is not allowed)');
 }
 
 export const env = {
@@ -39,6 +40,7 @@ export const env = {
   cronSecret,
   isServerless: Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME),
   corsOrigins,
+  productionConfigErrors,
   sharedDir: fs.existsSync(path.join(externalShared, 'theme.json')) ? externalShared : bundledShared,
   nodeEnv,
 };

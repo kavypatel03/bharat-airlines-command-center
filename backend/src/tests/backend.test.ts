@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { connectDatabase, disconnectDatabase } from '../config/db.js';
+import { env } from '../config/env.js';
 import { seedDatabaseIfEmpty } from '../seeds/seedDatabase.js';
 import { createApp } from '../server.js';
 import { AuditLedger } from '../models/AuditLedger.js';
@@ -42,6 +43,28 @@ afterAll(async () => {
 describe('Bharat Airlines Core Aviation & Governance Tests', () => {
   it('uses an isolated MongoDB database for test data', () => {
     expect(mongoose.connection.name.endsWith('_test')).toBe(true);
+  });
+
+  it('returns a JSON diagnostic instead of a platform HTML error for incomplete production configuration', async () => {
+    const originalNodeEnv = env.nodeEnv;
+    const originalConfigErrors = [...env.productionConfigErrors];
+    env.nodeEnv = 'production';
+    env.productionConfigErrors.splice(0, env.productionConfigErrors.length, 'CRON_SECRET (at least 32 characters)');
+
+    try {
+      const response = await request(app).post('/api/v1/auth/md/login').send({
+        email: 'md@bharatairlines.in',
+        password: 'irrelevant',
+      });
+      expect(response.status).toBe(503);
+      expect(response.body).toMatchObject({
+        error: 'Backend production configuration is incomplete.',
+        missingSettings: ['CRON_SECRET (at least 32 characters)'],
+      });
+    } finally {
+      env.nodeEnv = originalNodeEnv;
+      env.productionConfigErrors.splice(0, env.productionConfigErrors.length, ...originalConfigErrors);
+    }
   });
 
   it('recreates a missing MD account when the deployment database is already initialized', async () => {
