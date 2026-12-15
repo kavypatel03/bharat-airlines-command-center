@@ -8,6 +8,15 @@ Standalone Airline Backend Simulator, Python Machine Learning Microservice, and 
 - `dashboard/`: React 19 + Vite 8 + Tailwind CSS v4 + Recharts + Leaflet + Web Speech API
 - `shared/`: Canonical `#47143D` / `#C9A24B` / `#F8F3E8` theme, SVG logo (`भारत AIRLINES`), and REST API contract
 
+## Simulation and AI boundaries
+- ML benchmarks and generated customer profiles use synthetic inputs; their output is advisory and is not live market or airline data.
+- Simulated customer bookings use the customer-choice model and are explicitly marked `SIMULATED_ML`. A booking is recorded only when the simulated customer chooses a bookable flight.
+- In SCRATCH mode, autopilot is enabled by default and can be paused from the command-center header. It may raise capped synthetic equity (up to ₹500 Cr), lease one starter aircraft, recruit explicitly synthetic route-qualified crew, and schedule an ML-ranked weekly route plan. The dashboard and immutable ledger identify these as simulated actions; no real funding, employees, or regulatory records are created.
+- Autopilot startup actions respect a cash reserve and the configured equity cap. Operational route activation and each flight still require aircraft, hub, range, slot, curfew, licence, medical, duty/rest, and full-flight-crew checks. A failed gate blocks dispatch and raises an MD-visible exception; the MD can pause automation or handle the exception.
+- Agent cycles review telemetry and prepare recommendations. They do not autonomously change fares, create partner revenue, or certify an aircraft as airworthy; qualified engineering sign-off remains mandatory.
+- Aircraft acquired through either supported path receive persisted, ML-ranked deployment plans with demand, slot, quota, utilization, and model-source details, plus route-specific qualified crew coverage and hiring gaps. With autopilot enabled, the simulator may staff and execute a plan after its operational checks pass; with autopilot paused, the plan remains available for MD review.
+- If the Python ML service is unavailable, the backend uses its exported customer-choice model and a deterministic route-scoring heuristic, with the source identified in responses.
+
 ## Run Locally (Windows)
 Run `./start-command-center.ps1` (or launch each in its own terminal):
 1. Python ML Service (`:8000`): `cd ml-service; .venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000`

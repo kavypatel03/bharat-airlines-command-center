@@ -1,9 +1,11 @@
 import { Router } from 'express';
 import { Aircraft } from '../models/Aircraft.js';
-import { Staff, HiringPlan } from '../models/Staff.js';
+import { Staff } from '../models/Staff.js';
+import { DecisionInboxItem } from '../models/LegalAndAgent.js';
 import { SafetyLog } from '../models/Operations.js';
 import { SimulationState } from '../models/SimulationState.js';
 import { AIRCRAFT_CATALOG, computeWearMetrics } from '../engines/aviationMath.js';
+import { createAircraftDeploymentPlans } from '../engines/fleetDeploymentEngine.js';
 import { recordLedgerEntry } from '../engines/ledgerEngine.js';
 import { sseBus } from '../utils/sseBus.js';
 
@@ -29,6 +31,14 @@ fleetRouter.get('/', async (_req, res) => {
       ],
     },
   });
+});
+
+fleetRouter.get('/deployment-plans', async (_req, res) => {
+  const proposals = await DecisionInboxItem.find({ actionType: 'AIRCRAFT_DEPLOYMENT_PLAN' })
+    .sort({ createdAt: -1 })
+    .limit(25)
+    .lean();
+  res.json({ proposals });
 });
 
 fleetRouter.get('/:id', async (req, res) => {
@@ -259,33 +269,6 @@ fleetRouter.post('/acquire', async (req, res) => {
     acquiredPlanes.push(ac);
   }
 
-  // Check if type rating training is needed for new fleet type
-  const ratedCaptains = await Staff.countDocuments({ role: 'CAPTAIN', typeRatings: modelCode });
-  let hiringPlanTriggered = null;
-  if (ratedCaptains < 2) {
-    hiringPlanTriggered = await HiringPlan.create({
-      title: `${modelCode} Type-Rating Training & Crew Cover Plan`,
-      role: 'CAPTAIN',
-      headcount: 4 * quantity,
-      baseIata: hubIata,
-      triggerReason: `New ${modelCode} acquisition (${acquiredPlanes.map((p) => p.registration).join(', ')}) requires rated flight crew & LAME certification.`,
-      status: 'PENDING_MD_APPROVAL',
-      costBreakdownINR: {
-        advertising: 250000,
-        agencyFees: 600000,
-        interviews: 150000,
-        medicalTests: 180000,
-        backgroundChecks: 120000,
-        uniformsAndGear: 240000,
-        stationeryDiariesTools: 45000,
-        trainingAndSimulator: 48000000,
-        salaryDuringTraining: 18500000,
-        totalINR: 68085000,
-      },
-      aiAdvisorNote: 'Renting Level-D simulator slots saves ₹110 Cr upfront compared to buying a simulator outright for small sub-fleets.',
-    });
-  }
-
   await recordLedgerEntry({
     actorType: 'MD',
     actorName: 'Managing Director & CEO',
@@ -305,7 +288,12 @@ fleetRouter.post('/acquire', async (req, res) => {
     resultSummary: `Added ${acquiredPlanes.map((p) => p.registration).join(', ')} to active fleet.`,
   });
 
-  res.status(201).json({ acquiredPlanes, hiringPlanTriggered, totalOutflowINR });
+  const deploymentPlans = await createAircraftDeploymentPlans(
+    acquiredPlanes,
+    hubIata,
+    simState?.simTime ?? new Date()
+  );
+  res.status(201).json({ acquiredPlanes, deploymentPlans, totalOutflowINR });
 });
 
 // Schedule / Perform Maintenance Check (Daily, Weekly, A, C, D, or Fault Clear)

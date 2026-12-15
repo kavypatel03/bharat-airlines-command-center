@@ -1,13 +1,14 @@
 import { Router } from 'express';
 import { Route } from '../models/Route.js';
 import { Airport } from '../models/Airport.js';
+import { SimulationState } from '../models/SimulationState.js';
 import { Aircraft } from '../models/Aircraft.js';
 import { FlightInstance } from '../models/FlightInstance.js';
 import { Staff } from '../models/Staff.js';
-import { SimulationState } from '../models/SimulationState.js';
 import { SafetyLog } from '../models/Operations.js';
 import { computeBlockTimeMin, greatCircleKm } from '../engines/aviationMath.js';
 import { recordLedgerEntry } from '../engines/ledgerEngine.js';
+import { listOperationalFlights } from '../engines/flightTrackingEngine.js';
 
 export const routeAndHubRouter = Router();
 
@@ -199,13 +200,15 @@ routeAndHubRouter.get('/advisor', async (_req, res) => {
 
 // Weekly Timetable & Bank Scheduling Timeline
 routeAndHubRouter.get('/schedule', async (_req, res) => {
-  const flights = await FlightInstance.find().sort({ scheduledDeparture: 1 }).limit(120).lean();
+  const simState = await SimulationState.findOne({ key: 'GLOBAL_SIM' }).lean();
+  const simTime = simState?.simTime ?? new Date();
+  const flights = await listOperationalFlights(simTime);
   const banks = {
     MORNING_BANK: flights.filter((f) => f.bankWave === 'MORNING_BANK'),
     MIDDAY_BANK: flights.filter((f) => f.bankWave === 'MIDDAY_BANK'),
     NIGHT_INTL_BANK: flights.filter((f) => f.bankWave === 'NIGHT_INTL_BANK'),
   };
-  res.json({ flights, banks });
+  res.json({ flights, banks, simClock: { simTime, speedMode: simState?.speedMode ?? 'REALTIME' } });
 });
 
 // Schedule Builder: Validates range, turnaround, curfews, slots, crew, maintenance & Safety Interlock!
@@ -237,6 +240,7 @@ routeAndHubRouter.post('/schedule/create', async (req, res) => {
     Airport.findOne({ iata: route.originIata }).lean(),
     Airport.findOne({ iata: route.destinationIata }).lean(),
   ]);
+  const simState = await SimulationState.findOne({ key: 'GLOBAL_SIM' }).lean();
 
   const errors: string[] = [];
 
@@ -256,7 +260,65 @@ routeAndHubRouter.post('/schedule/create', async (req, res) => {
 
   // 3. Curfew Check at Destination
   const depDate = new Date(scheduledDepartureIso);
+  if (!Number.isFinite(depDate.getTime())) {
+    res.status(400).json({ blocked: true, reasons: ['TIME BLOCK: Provide a valid scheduled departure timestamp.'] });
+    return;
+  }
   const arrDate = new Date(depDate.getTime() + route.outboundFlightTimeMin * 60000);
+  if (depDate <= (simState?.simTime ?? new Date())) {
+    errors.push('TIME BLOCK: Departure must be a valid future time after the current simulator clock.');
+  }
+  const routeSpacingMs = 45 * 60 * 1000;
+  const nearbySameRouteFlight = await FlightInstance.findOne({
+    routeCode: route.routeCode,
+    originIata: route.originIata,
+    status: { $ne: 'CANCELLED' },
+    scheduledDeparture: {
+      $gt: new Date(depDate.getTime() - routeSpacingMs),
+      $lt: new Date(depDate.getTime() + routeSpacingMs),
+    },
+  }).lean();
+  if (nearbySameRouteFlight) {
+    errors.push(
+      `FREQUENCY BLOCK: ${route.routeCode} departures must be at least 45 minutes apart; ${nearbySameRouteFlight.flightNumber} is scheduled at ${nearbySameRouteFlight.scheduledDeparture.toISOString()}.`
+    );
+  }
+
+  const departureHour = new Date(depDate);
+  departureHour.setUTCMinutes(0, 0, 0);
+  const arrivalHour = new Date(arrDate);
+  arrivalHour.setUTCMinutes(0, 0, 0);
+  const [originSlotsUsed, destinationSlotsUsed] = await Promise.all([
+    FlightInstance.countDocuments({
+      originIata: route.originIata,
+      status: { $ne: 'CANCELLED' },
+      scheduledDeparture: { $gte: departureHour, $lt: new Date(departureHour.getTime() + 60 * 60 * 1000) },
+    }),
+    FlightInstance.countDocuments({
+      destinationIata: route.destinationIata,
+      status: { $ne: 'CANCELLED' },
+      scheduledArrival: { $gte: arrivalHour, $lt: new Date(arrivalHour.getTime() + 60 * 60 * 1000) },
+    }),
+  ]);
+  if (originAirport && originSlotsUsed >= originAirport.maxSlotsPerHour) {
+    errors.push(`SLOT BLOCK: ${originAirport.iata} already has ${originSlotsUsed}/${originAirport.maxSlotsPerHour} scheduled departures in this hour.`);
+  }
+  if (destAirport && destinationSlotsUsed >= destAirport.maxSlotsPerHour) {
+    errors.push(`SLOT BLOCK: ${destAirport.iata} already has ${destinationSlotsUsed}/${destAirport.maxSlotsPerHour} scheduled arrivals in this hour.`);
+  }
+
+  if (
+    originAirport?.curfewStartUtcHour !== undefined &&
+    originAirport?.curfewEndUtcHour !== undefined
+  ) {
+    const hour = depDate.getUTCHours();
+    const start = originAirport.curfewStartUtcHour;
+    const end = originAirport.curfewEndUtcHour;
+    const inCurfew = start > end ? hour >= start || hour < end : hour >= start && hour < end;
+    if (inCurfew) {
+      errors.push(`CURFEW BLOCK: Departure from ${originAirport.iata} at ${hour}:00 UTC violates airport curfew (${start}:00–${end}:00 UTC).`);
+    }
+  }
   const arrUtcHour = arrDate.getUTCHours();
   if (
     destAirport?.curfewStartUtcHour !== undefined &&
@@ -343,7 +405,6 @@ routeAndHubRouter.post('/schedule/create', async (req, res) => {
     route.isActive = true;
     await route.save();
   }
-  const simState = await SimulationState.findOne({ key: 'GLOBAL_SIM' });
   if (simState && originAirport?.isHubEligible && !simState.activeHubs.includes(originAirport.iata) && simState.activeHubs.length < 3) {
     simState.activeHubs.push(originAirport.iata);
     await simState.save();

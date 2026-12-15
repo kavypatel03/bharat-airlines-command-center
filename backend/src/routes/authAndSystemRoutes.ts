@@ -15,6 +15,7 @@ import { env } from '../config/env.js';
 import { recordLedgerEntry } from '../engines/ledgerEngine.js';
 import { seedDatabaseIfEmpty, type SimulationSeedMode } from '../seeds/seedDatabase.js';
 import { sseBus } from '../utils/sseBus.js';
+import { runAutonomousCompanyCycle } from '../engines/autonomousCompanyEngine.js';
 
 export const authAndSystemRouter = Router();
 
@@ -56,6 +57,13 @@ authAndSystemRouter.get('/sim/overview', async (_req, res) => {
     Booking.find({ source: { $in: ['CUSTOMER_WEB', 'CORPORATE_PORTAL'] } }).sort({ createdAt: -1 }).limit(10).lean(),
   ]);
 
+  const simTime = simState?.simTime ?? new Date();
+  const scheduleHorizon = new Date(simTime.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const totalScheduledFlights = await FlightInstance.countDocuments({
+    status: 'SCHEDULED',
+    scheduledDeparture: { $gte: simTime, $lte: scheduleHorizon },
+  });
+
   const inAirFlights = flights.filter((f) => f.status === 'IN_AIR');
   const delayedOrDiverted = flights.filter((f) => f.status === 'DELAYED' || f.status === 'DIVERTED');
   const completedOrActive = flights.filter((f) => f.status !== 'CANCELLED');
@@ -83,7 +91,7 @@ authAndSystemRouter.get('/sim/overview', async (_req, res) => {
       cashBalanceINR,
       cashRunwayLow: minWarning > 0 && cashBalanceINR < minWarning,
       flightsInAirCount: inAirFlights.length,
-      totalScheduledFlights: flights.length,
+      totalScheduledFlights,
       fleetCount: fleet.length,
       staffCount,
       activeRoutesCount,
@@ -161,6 +169,7 @@ authAndSystemRouter.get('/sim/settings', async (_req, res) => {
     agentSpendingLimits: simState?.agentSpendingLimits,
     minimumCashWarningINR: simState?.minimumCashWarningINR,
     aiEngineMode: simState?.aiEngineMode,
+    autopilotEnabled: simState?.autopilotEnabled ?? true,
     tutorialCompleted: simState?.tutorialCompleted,
   });
 });
@@ -171,13 +180,24 @@ authAndSystemRouter.patch('/sim/settings', async (req, res) => {
     res.status(404).json({ error: 'Simulation not found' });
     return;
   }
-  const { agentSpendingLimits, minimumCashWarningINR, tutorialCompleted, aiEngineMode } = req.body;
+  const { agentSpendingLimits, minimumCashWarningINR, tutorialCompleted, aiEngineMode, autopilotEnabled } = req.body;
   if (agentSpendingLimits) simState.agentSpendingLimits = { ...simState.agentSpendingLimits, ...agentSpendingLimits };
   if (typeof minimumCashWarningINR === 'number') simState.minimumCashWarningINR = minimumCashWarningINR;
   if (typeof tutorialCompleted === 'boolean') simState.tutorialCompleted = tutorialCompleted;
+  if (typeof autopilotEnabled === 'boolean') simState.autopilotEnabled = autopilotEnabled;
   if (aiEngineMode) simState.aiEngineMode = aiEngineMode;
   await simState.save();
   res.json({ simState });
+});
+
+authAndSystemRouter.post('/sim/autopilot/run', async (_req, res) => {
+  const simState = await SimulationState.findOne({ key: 'GLOBAL_SIM' }).select('simTime autopilotEnabled');
+  if (!simState) {
+    res.status(404).json({ error: 'Simulation not initialized' });
+    return;
+  }
+  const result = await runAutonomousCompanyCycle(simState.simTime);
+  res.json(result);
 });
 
 // Research Scenario Snapshots (5-10 year research comparison)

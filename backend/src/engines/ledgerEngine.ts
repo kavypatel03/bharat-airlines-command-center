@@ -67,9 +67,12 @@ export async function recordLedgerEntry(input: RecordLedgerInput) {
   if (simState && input.amountINR > 0 && input.direction !== 'INFO') {
     const netCashImpact = input.direction === 'INFLOW' ? input.amountINR : -input.amountINR;
     simState.cashBalanceINR += Math.round(netCashImpact);
-    if (input.direction === 'INFLOW') {
+    if (
+      input.direction === 'INFLOW' &&
+      !['INVESTOR_SHARES', 'LOANS', 'FOUNDER_CONTRIBUTIONS'].includes(input.subSection)
+    ) {
       simState.totalRevenueINR += Math.round(input.amountINR);
-    } else {
+    } else if (input.direction === 'OUTFLOW' && input.subSection !== 'MD_PERSONAL_DRAWS') {
       simState.totalExpenseINR += Math.round(input.amountINR);
     }
     await simState.save();

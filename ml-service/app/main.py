@@ -1,5 +1,6 @@
 from fastapi import FastAPI
-from pydantic import BaseModel
+from typing import Annotated, Literal
+from pydantic import BaseModel, Field
 from app.ml_engines import BharatAviationMLEngine
 
 app = FastAPI(title="Bharat Airlines ML Service", version="1.0.0")
@@ -7,35 +8,43 @@ engine = BharatAviationMLEngine()
 
 
 class ChoiceRequest(BaseModel):
-    segment: str = "FAMILY"
-    bharat_fare_inr: float = 14800
-    comp_fare_inr: float = 16500
-    bharat_rating: float = 4.6
-    comp_rating: float = 4.7
-    time_diff_min: float = 15
-    loyalty_score: float = 0.5
-    celebration_perk: int = 0
+    segment: Literal["STUDENT", "FAMILY", "CORPORATE", "SENIOR", "TOURIST", "MIGRANT_WORKER"] = "FAMILY"
+    bharat_fare_inr: float = Field(default=14800, gt=0, le=10000000)
+    comp_fare_inr: float = Field(default=16500, gt=0, le=10000000)
+    bharat_rating: float = Field(default=4.6, ge=0, le=5)
+    comp_rating: float = Field(default=4.7, ge=0, le=5)
+    time_diff_min: float = Field(default=15, ge=-1440, le=1440)
+    loyalty_score: float = Field(default=0.5, ge=0, le=1)
+    celebration_perk: int = Field(default=0, ge=0, le=1)
 
 
 class RouteScoreRequest(BaseModel):
-    direct_km: float = 10500
-    detour_pct: float = 6.4
-    local_demand: float = 340
-    conn_demand: float = 280
-    free_slots: float = 8
-    fare_advantage_pct: float = 16
+    direct_km: float = Field(default=10500, gt=0, le=25000)
+    detour_pct: float = Field(default=6.4, ge=0, le=200)
+    local_demand: float = Field(default=340, ge=0, le=1000000)
+    conn_demand: float = Field(default=280, ge=0, le=1000000)
+    free_slots: float = Field(default=8, ge=0, le=1000)
+    fare_advantage_pct: float = Field(default=16, ge=-100, le=500)
+
+class PricingRequest(BaseModel):
+    days_to_dep: float = Field(default=21, ge=0, le=365)
+    curr_lf: float = Field(default=65, ge=0, le=100)
+    holiday_flag: int = Field(default=0, ge=0, le=1)
+    comp_ratio: float = Field(default=1, ge=0.1, le=5)
 
 
 class HotelLimitRequest(BaseModel):
-    current_limit: int = 16
-    monthly_occupancies: list[float] = [0.78, 0.88, 0.94, 0.96]
+    current_limit: int = Field(default=16, ge=0, le=10000)
+    monthly_occupancies: list[Annotated[float, Field(ge=0, le=1)]] = Field(
+        default=[0.78, 0.88, 0.94, 0.96], max_length=120
+    )
 
 
 class MonteCarloRequest(BaseModel):
-    starting_cash_inr: float = 18450000000
-    base_monthly_rev_inr: float = 520000000
-    base_monthly_cost_inr: float = 435000000
-    n_runs: int = 1000
+    starting_cash_inr: float = Field(default=18450000000, ge=0, le=1e15)
+    base_monthly_rev_inr: float = Field(default=520000000, ge=0, le=1e15)
+    base_monthly_cost_inr: float = Field(default=435000000, ge=0, le=1e15)
+    n_runs: int = Field(default=1000, ge=100, le=10000)
 
 
 @app.get("/health")
@@ -71,6 +80,15 @@ def score_route(req: RouteScoreRequest):
         req.conn_demand,
         req.free_slots,
         req.fare_advantage_pct,
+    )
+
+@app.post("/predict/dynamic-pricing")
+def dynamic_pricing(req: PricingRequest):
+    return engine.recommend_dynamic_price(
+        req.days_to_dep,
+        req.curr_lf,
+        req.holiday_flag,
+        req.comp_ratio,
     )
 
 

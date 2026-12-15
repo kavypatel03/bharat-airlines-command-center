@@ -15,8 +15,10 @@
       "samples_trained": 960
     },
     "dynamic_pricing": {
-      "ridge_mae_multiplier": 0.0513,
-      "ridge_r2": 0.8536
+      "ridge_mae_multiplier": 0.0359,
+      "ridge_r2": 0.9117,
+      "samples_trained": 800,
+      "provenance": "SIMULATED_SYNTHETIC_PRICING_BENCHMARK"
     },
     "invoice_auditor": {
       "model": "IsolationForest",
@@ -88,11 +90,11 @@
       0.167264
     ],
     "coef": [
-      -0.039351,
-      0.130792,
-      0.062722,
-      -0.037589
+      -0.004222,
+      0.134409,
+      0.051858,
+      -0.030548
     ],
-    "intercept": 1.235843
+    "intercept": 0.975985
   }
 }

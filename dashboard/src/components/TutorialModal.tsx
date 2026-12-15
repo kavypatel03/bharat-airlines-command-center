@@ -9,7 +9,7 @@ const TUTORIAL_STEPS = [
   },
   {
     title: 'You Decide, AI Only Advises',
-    body: 'Your 26 AI officers (CFO, CCO, Chief Safety Officer, Independent AI Bank, etc.) prepare recommendations with Best Case & Worst Case numbers—never one fake estimate. Nothing buys, borrows, or signs until you click.',
+    body: 'Your 30 AI officers include dedicated income, expense, payroll and profit-and-loss analysts. They prepare evidence-based reports and recommendations; the MD retains control of personal salary settings and owner transactions.',
   },
   {
     title: 'Voice Briefings & Boardroom Debates',

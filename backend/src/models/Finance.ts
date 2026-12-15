@@ -20,6 +20,10 @@ export interface ILoanApplication extends Document {
     rbiNormStatus: 'COMPLIANT' | 'BORDERLINE' | 'NON_COMPLIANT';
     hardQuestions: string[];
     decisionReason: string;
+    operatingIncome90dINR?: number;
+    operatingCashFlow90dINR?: number;
+    eligibleCollateralINR?: number;
+    existingDebtINR?: number;
   };
   aiAdviceSnapshot?: {
     agentName: string;
@@ -55,6 +59,10 @@ const LoanApplicationSchema = new Schema<ILoanApplication>(
       rbiNormStatus: { type: String, enum: ['COMPLIANT', 'BORDERLINE', 'NON_COMPLIANT'] },
       hardQuestions: [String],
       decisionReason: String,
+      operatingIncome90dINR: Number,
+      operatingCashFlow90dINR: Number,
+      eligibleCollateralINR: Number,
+      existingDebtINR: Number,
     },
     aiAdviceSnapshot: {
       agentName: String,

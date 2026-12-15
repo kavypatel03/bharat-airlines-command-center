@@ -194,13 +194,18 @@ publicWebsiteRouter.post('/public/fares/quote', async (req, res) => {
 });
 
 publicWebsiteRouter.get('/public/packages/options', async (req, res) => {
-  const { destinationIata, travelDate = '2026-12-14' } = req.query as Record<string, string>;
+  const { destinationIata, travelDate } = req.query as Record<string, string>;
+  const simState = travelDate
+    ? null
+    : await SimulationState.findOne({ key: 'GLOBAL_SIM' }).select('simTime').lean();
+  const packageTravelDate =
+    travelDate ?? simState?.simTime.toISOString().slice(0, 10) ?? new Date().toISOString().slice(0, 10);
   const [hotels, busBatches] = await Promise.all([
     HotelContract.find({
       isCrewOnlyBlock: false,
       ...(destinationIata ? { airportIata: destinationIata.toUpperCase() } : {}),
     }).lean(),
-    SharedBusBatch.find({ travelDate }).lean(),
+    SharedBusBatch.find({ travelDate: packageTravelDate }).lean(),
   ]);
 
   const enrichedHotels = hotels.map((h) => ({

@@ -49,6 +49,7 @@ export interface IFlightInstance extends Document {
   status: FlightStatus;
   delayMinutes: number;
   delayReason?: string;
+  cancelReason?: string;
   delayChainParentFlightId?: mongoose.Types.ObjectId;
   progressPct: number;
   currentLat?: number;
@@ -162,6 +163,7 @@ const FlightInstanceSchema = new Schema<IFlightInstance>(
     },
     delayMinutes: { type: Number, default: 0 },
     delayReason: String,
+    cancelReason: String,
     delayChainParentFlightId: { type: Schema.Types.ObjectId, ref: 'FlightInstance' },
     progressPct: { type: Number, default: 0 },
     currentLat: Number,

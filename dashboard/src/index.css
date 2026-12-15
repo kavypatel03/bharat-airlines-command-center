@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "leaflet/dist/leaflet.css";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 :root {
   --bh-primary: #47143D;
   --bh-primary-hover: #350E2D;
@@ -25,9 +27,9 @@
   --bh-primary-soft: #752A67;
   --bh-accent: #C9A24B;
   --bh-accent-hover: #E5C675;
-  --bh-bg: #160513;
-  --bh-surface: #250A20;
-  --bh-surface-muted: #1E071A;
+  --bh-bg: #1A0616;
+  --bh-surface: #280B22;
+  --bh-surface-muted: #21081C;
   --bh-text: #F8F3E8;
   --bh-text-secondary: #E4D3BF;
   --bh-border: #57214C;
@@ -41,10 +43,27 @@ body {
   background-color: var(--bh-bg);
   background-image:
     radial-gradient(at 10% 0%, rgba(201, 162, 75, 0.08) 0px, transparent 42%),
-    radial-gradient(at 90% 10%, rgba(71, 20, 61, 0.07) 0px, transparent 40%);
+    radial-gradient(at 90% 10%, rgba(104, 36, 91, 0.08) 0px, transparent 40%);
   color: var(--bh-text);
   font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   transition: background-color 220ms ease, color 220ms ease;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--bh-accent);
+  outline-offset: 3px;
 }
 
 .font-heading {
@@ -64,19 +83,25 @@ body {
   background-color: var(--bh-surface);
   border: 1px solid var(--bh-border-gold);
   border-radius: 18px;
-  box-shadow: 0 10px 30px rgba(71, 20, 61, 0.09);
+  box-shadow: 0 8px 28px rgba(71, 20, 61, 0.1);
+  transition: box-shadow 180ms ease, border-color 180ms ease;
+}
+
+.bh-card:hover {
+  border-color: var(--bh-accent);
+  box-shadow: 0 14px 36px rgba(71, 20, 61, 0.16);
 }
 
 .bh-royal-banner {
-  background: radial-gradient(circle at 15% 20%, #5B1A4E 0%, #47143D 55%, #260920 100%);
+  background: radial-gradient(circle at 15% 20%, #752A67 0%, #47143D 55%, #1A0616 100%);
   color: #F8F3E8;
   border: 1px solid rgba(201, 162, 75, 0.55);
   border-radius: 20px;
-  box-shadow: 0 14px 36px rgba(43, 11, 36, 0.25);
+  box-shadow: 0 14px 36px rgba(7, 20, 38, 0.25);
 }
 
 .bh-btn-primary {
-  background: linear-gradient(135deg, #47143D 0%, #5D1C50 100%);
+  background: linear-gradient(135deg, #47143D 0%, #68245B 100%);
   color: #FFFFFF;
   border: 1px solid rgba(201, 162, 75, 0.6);
   border-radius: 11px;
@@ -117,11 +142,22 @@ textarea:focus {
 }
 
 .leaflet-control-attribution {
-  background: rgba(29, 6, 25, 0.82) !important;
-  color: #E4D3BF !important;
+  background: rgba(7, 20, 38, 0.86) !important;
+  color: #D2DEE9 !important;
   font-size: 10px !important;
 }
 
 .leaflet-control-attribution a {
   color: #C9A24B !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

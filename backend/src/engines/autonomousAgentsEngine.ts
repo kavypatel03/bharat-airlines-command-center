@@ -12,8 +12,10 @@ import { Route } from '../models/Route.js';
 import { SimulationState } from '../models/SimulationState.js';
 import { Staff } from '../models/Staff.js';
 import { evaluateTankering } from './aviationMath.js';
-import { recordLedgerEntry } from './ledgerEngine.js';
+import { recommendDynamicPrice, scoreRouteHub } from './mlInferenceEngine.js';
 import { sseBus } from '../utils/sseBus.js';
+import { runAutonomousCompanyCycle } from './autonomousCompanyEngine.js';
+import { runMonthlyPayroll } from './financePayrollEngine.js';
 
 export interface AgentCycleReport {
   updatedCount: number;
@@ -23,14 +25,15 @@ export interface AgentCycleReport {
 }
 
 /**
- * Genuine Ground-Level Autonomous Multi-Agent Engine across all 26 AI Officers.
- * Inspects real MongoDB airline state (cash, fleet, crew, fuel FX, flights, bookings, hotels, RBI debt ratios)
- * and executes safe micro-actions strictly within MD spending limits.
+ * Runs bounded startup automation, then reviews telemetry and records advice.
+ * The simulator may automate capital, leasing, hiring, and route deployment;
+ * live operational safety gates remain mandatory.
  */
 export async function executeAllAgentsCycle(
   simDate: Date,
   mode: 'PULSE' | 'DAILY' | 'MANUAL' = 'PULSE'
 ): Promise<AgentCycleReport> {
+  const autonomy = await runAutonomousCompanyCycle(simDate);
   const [
     simState,
     agents,
@@ -67,17 +70,32 @@ export async function executeAllAgentsCycle(
     LegalCheckLog.countDocuments(),
   ]);
 
-  if (agents.length === 0) {
-    return { updatedCount: 0, autonomousActionsExecuted: 0, mode, highlights: [] };
-  }
+  const urgencyRank: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+  pendingInbox.sort(
+    (a, b) => (urgencyRank[a.urgency] ?? 4) - (urgencyRank[b.urgency] ?? 4)
+  );
 
-  const limits = simState?.agentSpendingLimits;
   const cashINR = simState?.cashBalanceINR ?? 0;
   const cashCr = (cashINR / 1e7).toFixed(2);
   const equityINR = simState?.startingCapitalINR ?? 0;
   const hubs = simState?.activeHubs ?? ['DEL', 'BOM', 'BLR'];
-  const highlights: string[] = [];
-  let autonomousActionsExecuted = 0;
+  const highlights: string[] = [...autonomy.highlights];
+  let autonomousActionsExecuted = autonomy.actionsExecuted;
+  const payrollMonth = simDate.toISOString().slice(0, 7);
+  const payrollResult =
+    simState && simState.lastPayrollMonth !== payrollMonth
+      ? await runMonthlyPayroll(simDate, payrollMonth)
+      : null;
+  if (payrollResult?.status === 'PAID') {
+    autonomousActionsExecuted += 1;
+    highlights.push(
+      `Finance payroll paid for ${payrollMonth}: ₹${payrollResult.totalPayrollINR.toLocaleString('en-IN')}.`
+    );
+  } else if (payrollResult?.status === 'DEFERRED') {
+    highlights.push(
+      `Payroll for ${payrollMonth} is deferred; ₹${payrollResult.cashShortfallINR.toLocaleString('en-IN')} more cash is required.`
+    );
+  }
 
   const activePlanes = fleet.filter((a) => a.status === 'ACTIVE' || a.status === 'IN_FLIGHT');
   const groundedPlanes = fleet.filter((a) => a.status === 'GROUNDED_FAULT' || a.status === 'MAINTENANCE');
@@ -91,45 +109,45 @@ export async function executeAllAgentsCycle(
   const monthlyLeaseINR = fleet.reduce((sum, p) => sum + (p.monthlyLeaseINR || 0), 0);
   const activeLoans = loans.filter((l) => l.status === 'ACTIVE_REPAYING');
   const monthlyEmiINR = activeLoans.reduce((sum, l) => sum + l.monthlyEmiINR, 0);
-  const monthlyPayrollINR = staff.reduce((sum, s) => sum + (s.monthlySalaryINR || 0), 0);
+  const employeePayrollINR = staff.reduce((sum, s) => sum + (s.monthlySalaryINR || 0), 0);
+  const mdMonthlySalaryINR = simState?.mdMonthlySalaryINR ?? 0;
+  const monthlyPayrollINR = employeePayrollINR + mdMonthlySalaryINR;
   const totalFixedBurnINR = monthlyLeaseINR + monthlyEmiINR + monthlyPayrollINR;
+  const financeMonthStart = new Date(Date.UTC(simDate.getUTCFullYear(), simDate.getUTCMonth(), 1));
+  const financeEntries = await AuditLedger.find({
+    simDate: { $gte: financeMonthStart, $lte: simDate },
+    direction: { $in: ['INFLOW', 'OUTFLOW'] },
+    entryNumber: { $gt: simState?.ledgerStartEntryNumber ?? 0 },
+  })
+    .select('direction subSection expenseCategory amountINR')
+    .lean();
+  const financeRevenueINR = financeEntries
+    .filter(
+      (entry) =>
+        entry.direction === 'INFLOW' &&
+        !['LOANS', 'INVESTOR_SHARES', 'FOUNDER_CONTRIBUTIONS'].includes(entry.subSection)
+    )
+    .reduce((sum, entry) => sum + entry.amountINR, 0);
+  const financeExpensesINR = financeEntries
+    .filter((entry) => entry.direction === 'OUTFLOW' && entry.subSection !== 'MD_PERSONAL_DRAWS')
+    .reduce((sum, entry) => sum + entry.amountINR, 0);
+  const expenseByCategory = new Map<string, number>();
+  for (const entry of financeEntries) {
+    if (entry.direction !== 'OUTFLOW' || entry.subSection === 'MD_PERSONAL_DRAWS') continue;
+    const category = entry.expenseCategory || entry.subSection;
+    expenseByCategory.set(category, (expenseByCategory.get(category) ?? 0) + entry.amountINR);
+  }
+  const topExpense = [...expenseByCategory.entries()].sort((a, b) => b[1] - a[1])[0];
+  const financeProfitLossINR = financeRevenueINR - financeExpensesINR;
 
-  // 1. Genuine Autonomous Line Maintenance Check (only within MD limit & sufficient cash)
-  let maintActionText = `Checked ${fleet.length} hulls (${groundedPlanes.length} grounded, ${safetyCount} safety logs); airworthiness nominal.`;
+  // 1. Airworthiness review: agents can flag work, never certify their own work.
   const dueWeeklyTail = fleet.find(
-    (a) => a.status === 'ACTIVE' && a.maintenance.hoursSinceWeeklyCheck >= 35
+    (a) => a.status === 'ACTIVE' && a.maintenance.hoursSinceWeeklyCheck >= a.maintenance.weeklyCheckIntervalHours * 0.9
   );
-  if (dueWeeklyTail && limits && cashINR >= 120000 && 120000 <= limits.routineMaintenanceMaxINR) {
-    dueWeeklyTail.maintenance.hoursSinceWeeklyCheck = 0;
-    dueWeeklyTail.maintenance.signOffLog.push({
-      checkType: 'WEEKLY',
-      engineerName: 'Er. Mahesh Deshpande (AI CAR-145)',
-      inspectorName: 'Er. Rajeshwar Rao (Line AME)',
-      licenceNumber: 'DGCA-AME-AUTO1',
-      costPartsINR: 75000,
-      costLaborINR: 45000,
-      completedAt: simDate,
-    });
-    await dueWeeklyTail.save();
-    await recordLedgerEntry({
-      simDate,
-      actorType: 'AI_AGENT',
-      actorName: 'Er. Mahesh Deshpande (CAR-145 Agent)',
-      section: 'FLEET',
-      subSection: 'OPERATING_EXPENSES',
-      expenseCategory: 'MAINTENANCE',
-      direction: 'OUTFLOW',
-      amountINR: 120000,
-      vendorOrCounterparty: 'Line Station MRO Team',
-      reason: `Autonomous Weekly Line Check on ${dueWeeklyTail.registration} (within MD limit)`,
-      mdDecision: 'AUTO_WITHIN_LIMIT',
-      approverLevel: 'C_SUITE_AUTO',
-      resultSummary: `Cleared weekly inspection on ${dueWeeklyTail.registration}; dispatch readiness 100%.`,
-    });
-    autonomousActionsExecuted += 1;
-    maintActionText = `Auto-executed Weekly Line Check on ${dueWeeklyTail.registration} (₹1.2 L within ₹${(limits.routineMaintenanceMaxINR / 1e5).toFixed(1)} L cap).`;
-    highlights.push(maintActionText);
-  } else if (groundedPlanes.length > 0 && !pendingInbox.some((i) => i.actionType === 'MAINTENANCE_ESCALATION')) {
+  let maintActionText = dueWeeklyTail
+    ? `Weekly check approaching on ${dueWeeklyTail.registration} (${dueWeeklyTail.maintenance.hoursSinceWeeklyCheck.toFixed(1)}/${dueWeeklyTail.maintenance.weeklyCheckIntervalHours} flight hours); schedule a qualified inspection before the limit.`
+    : `Reviewed ${fleet.length} aircraft (${groundedPlanes.length} grounded; ${safetyCount} safety records). No AI airworthiness sign-offs were performed.`;
+  if (groundedPlanes.length > 0 && !pendingInbox.some((i) => i.actionType === 'MAINTENANCE_ESCALATION')) {
     const faulty = groundedPlanes[0];
     await DecisionInboxItem.create({
       inboxCode: `INB-MRO-${Date.now().toString().slice(-5)}`,
@@ -138,12 +156,12 @@ export async function executeAllAgentsCycle(
       urgency: 'CRITICAL',
       raisedByAgentId: 'agent-maint',
       raisedByAgentName: 'Er. Mahesh Deshpande (Maintenance Agent)',
-      summary: `${faulty.registration} is ${faulty.status}. Ground MRO repair requires MD authorization above routine auto-check limit.`,
+      summary: `${faulty.registration} is ${faulty.status}. MD authorization can fund a repair work order, but a qualified engineer must still complete and sign off the repair before dispatch.`,
       amountINR: 850000,
       bestCaseINR: 18500000,
       expectedCaseINR: 12000000,
       worstCaseINR: -4500000,
-      recommendation: `Approve ₹8.5 L MRO defect clearance so ${faulty.registration} returns to ACTIVE schedule.`,
+      recommendation: `Authorize an estimated ₹8.5 L MRO work order for ${faulty.registration}; aircraft release remains subject to signed engineering clearance.`,
       whatNotToDo: 'Never bypass CAR-145 sign-off or dispatch with open NO-GO MEL defects.',
       risks: ['Cancelled departures until line release'],
       ifWaitConsequence: 'Tail remains AOG, causing passenger rebooking compensation losses.',
@@ -176,7 +194,7 @@ export async function executeAllAgentsCycle(
     }
   }
 
-  // 3. Commercial Load Factor & Dynamic Yield Adjustment (on DAILY cycle when flights exist)
+  // 3. Commercial load factor review. Fare changes are recommendations, not autonomous writes.
   const totalSeatsPlanned = upcomingFlights.reduce(
     (s, f) => s + f.seatCapacity.economy + f.seatCapacity.premiumEconomy + f.seatCapacity.business,
     0
@@ -186,61 +204,121 @@ export async function executeAllAgentsCycle(
     0
   );
   const avgLoadPct = totalSeatsPlanned > 0 ? Math.round((totalSeatsSold / totalSeatsPlanned) * 100) : 0;
+  const routeForecasts =
+    mode === 'PULSE'
+      ? []
+      : await Promise.all(
+          activeRoutes.slice(0, 8).map(async (route) => {
+            const airport = airports.find((candidate) => candidate.iata === route.originIata);
+            const competitorFare = route.competitors.reduce(
+              (lowest, competitor) => Math.min(lowest, competitor.fareMinINR),
+              Number.POSITIVE_INFINITY
+            );
+            const marketFare = Number.isFinite(competitorFare)
+              ? competitorFare
+              : route.demandProfile.avgMarketFareINR;
+            const baseFare = route.baseFaresINR.economy;
+            const score = await scoreRouteHub({
+              direct_km: route.distanceKm,
+              detour_pct: 0,
+              local_demand: route.demandProfile.localDailyDemandPax,
+              conn_demand: route.demandProfile.connectingDailyDemandPax,
+              free_slots: Math.max(0, (airport?.maxSlotsPerHour ?? 0) - (airport?.usedSlotsPerHour ?? 0)),
+              fare_advantage_pct: marketFare > 0 ? ((marketFare - baseFare) / marketFare) * 100 : 0,
+            });
+            return { route, score };
+          })
+        );
+  const topRouteForecast = routeForecasts.sort(
+    (a, b) => b.score.predicted_load_factor_pct - a.score.predicted_load_factor_pct
+  )[0];
 
   let pricingSummary =
     upcomingFlights.length === 0
       ? `Market watch across ${routes.length} routes (${activeRoutes.length} active); waiting for first scheduled departure to trigger live yield rules.`
       : `Live load factor ${avgLoadPct}% across ${upcomingFlights.length} upcoming departures (${totalSeatsSold}/${totalSeatsPlanned} seats sold).`;
 
-  if (mode === 'DAILY' && upcomingFlights.length > 0 && avgLoadPct < 42) {
-    const targetFlight = upcomingFlights.find((f) => f.fareBuckets?.[0] && f.fareBuckets[0].currentPriceINR > 6500);
-    if (targetFlight) {
-      targetFlight.fareBuckets[0].currentPriceINR = Math.max(
-        Math.round(targetFlight.fareBuckets[0].basePriceINR * 0.8),
-        targetFlight.fareBuckets[0].currentPriceINR - 400
-      );
-      await targetFlight.save();
-      autonomousActionsExecuted += 1;
-      pricingSummary = `Stimulated demand on ${targetFlight.flightNumber} (${targetFlight.routeCode}): lowered Y1 promo fare by ₹400 at ${avgLoadPct}% SLF.`;
-      highlights.push(pricingSummary);
-    }
-  } else if ((mode === 'MANUAL' || mode === 'DAILY') && upcomingFlights.length > 0 && avgLoadPct > 82) {
-    const highDemandFlight = upcomingFlights.find((f) => f.fareBuckets?.[0]);
-    if (highDemandFlight) {
-      highDemandFlight.fareBuckets[0].currentPriceINR = Math.min(
-        Math.round(highDemandFlight.fareBuckets[0].basePriceINR * 1.45),
-        highDemandFlight.fareBuckets[0].currentPriceINR + 550
-      );
-      await highDemandFlight.save();
-      autonomousActionsExecuted += 1;
-      pricingSummary = `Yield-protected ${highDemandFlight.flightNumber} (${highDemandFlight.routeCode}): raised Y1 fare by ₹550 at ${avgLoadPct}% SLF.`;
-      highlights.push(pricingSummary);
-    }
-  }
-
-  // 3b. Autonomous Partner/Ancillary Revenue Settlement (when active flights/bookings exist on MANUAL/DAILY)
-  let ancillarySettledINR = 0;
-  if ((mode === 'MANUAL' || mode === 'DAILY') && upcomingFlights.length > 0) {
-    ancillarySettledINR = Math.min(
-      limits?.cateringOrderMaxINR ?? 500000,
-      Math.max(65000, upcomingFlights.length * 14000 + bookings.length * 1800)
+  if ((mode === 'MANUAL' || mode === 'DAILY') && upcomingFlights.length > 0 && (avgLoadPct < 42 || avgLoadPct > 82)) {
+    const targetFlight = upcomingFlights.find((flight) =>
+      flight.fareBuckets?.some((bucket) => bucket.cabin === 'ECONOMY' && bucket.soldSeats < bucket.allocatedSeats)
     );
-    await recordLedgerEntry({
-      simDate,
-      actorType: 'AI_AGENT',
-      actorName: 'Sneha Patel & Karan Oberoi (Ancillary & Corporate)',
-      section: 'CONTRACTS',
-      subSection: 'HOTEL_TAXI_BUS',
-      direction: 'INFLOW',
-      amountINR: ancillarySettledINR,
-      vendorOrCounterparty: 'Partner Hotels, D2D Shuttle & Corporate GST Desk',
-      reason: `Autonomous ancillary, seat-upsell & hotel commission settlement across ${upcomingFlights.length} scheduled flights`,
-      mdDecision: 'AUTO_WITHIN_LIMIT',
-      approverLevel: 'C_SUITE_AUTO',
-      resultSummary: `Credited ₹${(ancillarySettledINR / 1e5).toFixed(2)} L partner/ancillary revenue to treasury.`,
-    });
-    autonomousActionsExecuted += 1;
-    highlights.push(`Ancillary & Corporate Agents settled ₹${(ancillarySettledINR / 1e5).toFixed(2)} L partner commissions into revenue & cash.`);
+    const targetBucket = targetFlight?.fareBuckets.find(
+      (bucket) => bucket.cabin === 'ECONOMY' && bucket.soldSeats < bucket.allocatedSeats
+    );
+    if (targetFlight && targetBucket) {
+      const route = routes.find((candidate) => String(candidate._id) === String(targetFlight.routeId));
+      const competitionFare = route?.competitors.reduce(
+        (lowest, competitor) => Math.min(lowest, competitor.fareMinINR),
+        Number.POSITIVE_INFINITY
+      );
+      const marketFare = competitionFare && Number.isFinite(competitionFare)
+        ? competitionFare
+        : route?.demandProfile.avgMarketFareINR ?? targetBucket.basePriceINR;
+      const cabinLoadFactorPct =
+        targetFlight.seatCapacity.economy > 0
+          ? (targetFlight.seatsSold.economy / targetFlight.seatCapacity.economy) * 100
+          : 0;
+      const daysToDeparture = Math.max(
+        0,
+        (targetFlight.scheduledDeparture.getTime() - simDate.getTime()) / 86400000
+      );
+      const priceAdvice = await recommendDynamicPrice({
+        days_to_dep: Math.min(365, daysToDeparture),
+        curr_lf: cabinLoadFactorPct,
+        holiday_flag: route?.demandProfile.seasonalityPeakMonths.includes(targetFlight.scheduledDeparture.getMonth() + 1)
+          ? 1
+          : 0,
+        comp_ratio: Math.min(5, Math.max(0.1, targetBucket.currentPriceINR / Math.max(1, marketFare))),
+      });
+      const proposedPriceINR = Math.round(
+        targetBucket.basePriceINR * Math.min(1.45, Math.max(0.8, priceAdvice.optimal_price_multiplier))
+      );
+      const existingReview = pendingInbox.some(
+        (item) =>
+          item.actionType === 'FARE_REVIEW' &&
+          String(item.actionPayload.flightId ?? '') === String(targetFlight._id) &&
+          String(item.actionPayload.bucketCode ?? '') === targetBucket.code
+      );
+      if (proposedPriceINR !== targetBucket.currentPriceINR && !existingReview) {
+        const change = proposedPriceINR < targetBucket.currentPriceINR ? 'reduce' : 'increase';
+        const lowPriceINR = Math.round(
+          targetBucket.basePriceINR * Math.min(1.45, Math.max(0.8, priceAdvice.lower_multiplier))
+        );
+        const highPriceINR = Math.round(
+          targetBucket.basePriceINR * Math.min(1.45, Math.max(0.8, priceAdvice.upper_multiplier))
+        );
+        pricingSummary = `${avgLoadPct}% network load factor; pricing model suggests ${change} ${targetFlight.flightNumber} ${targetBucket.code} from ₹${targetBucket.currentPriceINR} to ₹${proposedPriceINR} (model range ₹${lowPriceINR}–₹${highPriceINR}; ${priceAdvice.source.replace(/_/g, ' ')}). Awaiting MD approval; no fare was changed.`;
+        await DecisionInboxItem.create({
+          inboxCode: `INB-FARE-${Date.now().toString().slice(-6)}`,
+          title: `Review ${targetFlight.flightNumber} ${targetBucket.code} fare`,
+          moduleSection: 'PRICING',
+          urgency: avgLoadPct < 25 || avgLoadPct > 92 ? 'HIGH' : 'MEDIUM',
+          raisedByAgentId: 'agent-pricing',
+          raisedByAgentName: 'Ananya Verma (AI Revenue & Dynamic Pricing Agent)',
+          summary: pricingSummary,
+          amountINR: 0,
+          bestCaseINR: 0,
+          expectedCaseINR: 0,
+          worstCaseINR: 0,
+          recommendation: `Review the modelled ₹${proposedPriceINR} fare and ₹${lowPriceINR}–₹${highPriceINR} range against market conditions; the fare will change only after your approval.`,
+          whatNotToDo: 'Do not treat simulated load factor as observed market demand or change prices without review.',
+          risks: ['Load factor is based on the current simulated schedule and may not represent future demand.'],
+          ifWaitConsequence: 'The current published fare remains unchanged.',
+          actionType: 'FARE_REVIEW',
+          actionPayload: {
+            flightId: String(targetFlight._id),
+            flightNumber: targetFlight.flightNumber,
+            bucketCode: targetBucket.code,
+            currentPriceINR: targetBucket.currentPriceINR,
+            proposedPriceINR,
+          },
+          status: 'PENDING',
+        });
+        highlights.push(pricingSummary);
+      } else if (existingReview) {
+        pricingSummary = `A fare review for ${targetFlight.flightNumber} ${targetBucket.code} is already waiting for MD approval; current fare is unchanged.`;
+      }
+    }
   }
 
   // 3c. Autonomous Tankering Arbitrage Calculation
@@ -293,8 +371,8 @@ export async function executeAllAgentsCycle(
   );
   const cateringSummary =
     upcomingFlights.length === 0
-      ? 'Partner caterers at DEL, BOM & BLR on standby (₹0 spend until first flight opens).'
-      : `Prepared manifests for ${bookedPax} confirmed passengers across ${upcomingFlights.length} flights within ₹${((limits?.cateringOrderMaxINR ?? 500000) / 1e5).toFixed(1)} L cap.`;
+      ? 'No catering orders placed; spend remains zero until a flight and passenger manifest require service.'
+      : `Counted ${bookedPax} confirmed passengers across ${upcomingFlights.length} flights. This review did not place catering orders or book costs.`;
 
   // 5. Compute Specific Domain Activity Text per Agent ID
   const celebrationCount = bookings.filter((b) => b.celebration?.hasCelebration).length;
@@ -302,7 +380,7 @@ export async function executeAllAgentsCycle(
     .filter((a) => hubs.includes(a.iata))
     .sort((a, b) => (b.weatherProfile?.delayRiskPct ?? 0) - (a.weatherProfile?.delayRiskPct ?? 0))[0];
 
-  const getAgentUpdate = (agentId: string): { action: string; summary: string; amount?: number } => {
+  const getAgentUpdate = (agentId: string): { action: string; summary: string } => {
     switch (agentId) {
       case 'csuite-coo':
         return {
@@ -312,25 +390,25 @@ export async function executeAllAgentsCycle(
       case 'csuite-cfo':
         return {
           action: 'Treasury & Burn Watch',
-          summary: `Cash ₹${cashCr} Cr vs ₹${(totalFixedBurnINR / 1e7).toFixed(2)} Cr/mo fixed lease/EMI/payroll across ${fleet.length} planes & ${staff.length} staff.`,
+          summary: `${payrollResult?.status === 'DEFERRED' ? 'PAYROLL FUNDING ALERT. ' : ''}${payrollMonth} P&L: income ₹${(financeRevenueINR / 1e7).toFixed(2)} Cr, expenses ₹${(financeExpensesINR / 1e7).toFixed(2)} Cr, net ₹${(financeProfitLossINR / 1e7).toFixed(2)} Cr. Cash ₹${cashCr} Cr; fixed lease/EMI/payroll run-rate ₹${(totalFixedBurnINR / 1e7).toFixed(2)} Cr/mo.`,
         };
       case 'csuite-cco':
         return {
           action: 'Commercial & Yield Scan',
           summary:
             activeRoutes.length === 0
-              ? `Day-0 commercial standby: ${routes.length} template corridors analyzed; ready to launch BOM-MLE or BLR-BKK once first jet delivers.`
+              ? `No active routes. ${routes.length} route records are available for MD review; no route launch or demand analysis was completed in this cycle.`
               : `Tracking ${activeRoutes.length} active routes (${bookings.length} recent web PNRs, avg ${avgLoadPct}% load factor).`,
         };
       case 'csuite-chro':
         return {
           action: 'Crew Readiness Audit',
-          summary: `${staff.length} total personnel (${captains.length} Captains, ${lames.length} LAMEs) vs ${fleet.length} aircraft; FDTL limits enforced.`,
+          summary: `${staff.length} staff records (${captains.length} Captains, ${lames.length} LAMEs) vs ${fleet.length} aircraft. Duty limits and licence validity were not evaluated in this telemetry cycle.`,
         };
       case 'csuite-cso':
         return {
           action: 'DGCA Airworthiness Gate',
-          summary: `${activePlanes.length}/${fleet.length} dispatch-clear; ${groundedPlanes.length} AOG/Maint tails; ${safetyCount} SafetyLog entries audited.`,
+          summary: `${activePlanes.length} aircraft currently carry ACTIVE/IN_FLIGHT status; ${groundedPlanes.length} are grounded and ${safetyCount} safety records exist. Status telemetry is not engineering release certification.`,
         };
       case 'csuite-occ':
         return {
@@ -349,37 +427,39 @@ export async function executeAllAgentsCycle(
           action: 'Lessor Market Scan',
           summary:
             fleet.length === 0
-              ? `0 airframes on register; GIFT City dry-lease quote locked for A320neo (₹3.1 Cr/mo) & B787-9 (₹8.6 Cr/mo).`
-              : `${fleet.length} jets active/maint; tracking lease renewals & cabin health scores.`,
+              ? `No aircraft are on register; autopilot acquisition status: ${autonomy.highlights.find((item) => item.includes('Leased')) ?? 'awaiting startup funding or a feasible lease'}.`
+              : `${fleet.length} aircraft on register; reviewed current status and valuation fields.${autonomy.highlights.length ? ` Autopilot activity: ${autonomy.highlights.join(' ')}` : ''}`,
         };
       case 'agent-route':
         return {
           action: 'Hub Bank O&D Analysis',
-          summary: `Evaluated ${airports.length} stations & ${routes.length} routes; strongest connecting bank wave centered on ${hubs[0] ?? 'DEL'}.`,
+          summary: topRouteForecast
+            ? `ML screened ${routeForecasts.length} active route scenarios. ${topRouteForecast.route.routeCode} leads at ${topRouteForecast.score.predicted_load_factor_pct}% modelled load factor (${topRouteForecast.score.worst_case_lf_pct}–${topRouteForecast.score.best_case_lf_pct}% range; ${topRouteForecast.score.source.replace(/_/g, ' ')}). Synthetic demand inputs; operational gates remain mandatory.`
+            : `Evaluated ${airports.length} stations & ${routes.length} routes; ${activeRoutes.length} active routes, current hub focus ${hubs[0] ?? 'DEL'}.${autonomy.highlights.length ? ` Autopilot activity: ${autonomy.highlights.join(' ')}` : ''}`,
         };
       case 'agent-roster':
         return {
           action: 'FDTL Shift Check',
           summary:
             captains.length === 0
-              ? '0 type-rated Captains on roster — dispatch scheduler locked until launch crew cohort is hired.'
-              : `Verified 10h daily / 32h weekly flight duty compliance across ${captains.length} Captains.`,
+              ? 'No Captains are on the roster; flights requiring assigned pilots must not be dispatched.'
+              : `${captains.length} Captains found in staff records. This cycle did not generate rosters or certify FDTL compliance.`,
         };
       case 'agent-hr':
         return {
           action: 'Hiring Pipeline Sync',
           summary:
             staff.length === 0
-              ? 'Day-0 recruitment ready: 9-person A320neo launch cohort plan prepared in Crew & HR.'
-              : `Payroll headcount ${staff.length}; rented Level-D simulator slots verified vs ₹115 Cr CapEx.`,
+              ? 'No staff records found; recruitment is a planning requirement, not an active candidate pipeline.'
+              : `${staff.length} staff records reviewed; no training certificates or real employee records are represented.${autonomy.highlights.length ? ` Autopilot activity: ${autonomy.highlights.join(' ')}` : ''}`,
         };
       case 'agent-fuel':
         return {
           action: 'Jet A-1 Arbitrage Scan',
           summary:
             tankeringCalc.recommendedTankerLiters > 0
-              ? `Cheapest ${bestFuelStation} vs ${worstFuelStation}: tanker ${tankeringCalc.recommendedTankerLiters}L for ₹${tankeringCalc.netSavingINR.toLocaleString('en-IN')} net saving/leg.`
-              : `Cheapest station ${bestFuelStation} vs priciest ${worstFuelStation} — tankering window calculated across ${fxRates.length} FX pairs.`,
+              ? `Illustrative tankering scenario only: ${bestFuelStation} vs ${worstFuelStation} suggests ${tankeringCalc.recommendedTankerLiters}L and ₹${tankeringCalc.netSavingINR.toLocaleString('en-IN')} estimated net saving/leg. No flight fuel plan was changed.`
+              : `Reviewed ${fxRates.length} FX pairs and station prices; no tankering recommendation was applied to a flight.`,
         };
       case 'agent-pricing':
         return { action: 'Dynamic Fare Engine', summary: pricingSummary };
@@ -391,58 +471,80 @@ export async function executeAllAgentsCycle(
       case 'agent-catering':
         return { action: 'In-Flight Catering Sync', summary: cateringSummary };
       case 'agent-maint':
-        return { action: 'CAR-145 Engineering Check', summary: maintActionText, amount: autonomousActionsExecuted > 0 ? 120000 : 0 };
+        return { action: 'CAR-145 Engineering Check', summary: maintActionText };
       case 'agent-hotel':
         return {
           action: 'Layover Hotel Block Monitor',
-          summary:
-            ancillarySettledINR > 0
-              ? `Settled ₹${(ancillarySettledINR / 1e5).toFixed(2)} L hotel/D2D commissions across ${hotels.length} partner hotels.`
-              : `Monitoring ${hotels.length} partner hotels & D2D pickup batches; flagging blocks >85% utilized.`,
-          amount: ancillarySettledINR,
+          summary: `Monitoring ${hotels.length} partner hotels and D2D batches. No partner settlement is recognized without a matching posted booking or remittance.`,
         };
       case 'agent-corp':
         return {
           action: 'B2B GST & Corporate Monitor',
-          summary: `Servicing ${corporates.length} active corporate GST travel accounts across metro hubs.`,
+          summary: `${corporates.length} corporate account records found. This cycle did not contact accounts or create contracts.`,
         };
       case 'agent-legal':
         return {
           action: 'Statutory & CPA Compliance',
-          summary: `Verified ${legalCount} compliance gatekeeper logs against DGCA CAR Section 3, FDTL, and DPDP Act.`,
+          summary: `${legalCount} compliance check records exist. This cycle did not run a new legal assessment; individual checks remain scoped to their recorded inputs.`,
         };
       case 'agent-cost':
         return {
           action: 'Vendor Cost Audit',
-          summary: `Active savings watch: Acro/GIFT modular cabin & rented simulator save ~28% CapEx vs flagship OEM bids.`,
+          summary: topExpense
+            ? `${payrollMonth} highest recorded spend is ${topExpense[0]} at ₹${(topExpense[1] / 1e7).toFixed(2)} Cr. This is a ledger concentration report, not a claim that vendor savings have been verified.`
+            : `No operating outflows are posted for ${payrollMonth}; expense monitoring is based on immutable ledger entries.`,
         };
       case 'agent-cashflow':
         return {
           action: 'Liquidity Early Warning',
           summary:
             cashINR <= (simState?.minimumCashWarningINR ?? 0)
-              ? `ALERT: Cash at ₹${cashCr} Cr; raised working capital / seed funding alert to MD Attention Inbox.`
-              : `Cash cushion ₹${cashCr} Cr is safely above warning threshold (₹${((simState?.minimumCashWarningINR ?? 0) / 1e7).toFixed(1)} Cr).`,
+              ? `ALERT: Cash at ₹${cashCr} Cr is at or below the configured warning threshold. ${payrollResult?.status === 'DEFERRED' ? `Payroll is deferred by ₹${(payrollResult.cashShortfallINR / 1e7).toFixed(2)} Cr.` : ''} Autopilot may raise capped synthetic equity; verify the finance ledger for any transaction.`
+              : `Cash is ₹${cashCr} Cr; ${payrollMonth} income less posted expense is ₹${(financeProfitLossINR / 1e7).toFixed(2)} Cr. Warning threshold ₹${((simState?.minimumCashWarningINR ?? 0) / 1e7).toFixed(1)} Cr.`,
         };
       case 'agent-fundraising':
         return {
           action: 'Capital Structure Watch',
-          summary: `Promoter equity base at ₹${(equityINR / 1e7).toFixed(1)} Cr; active bank debt ₹${(activeLoans.reduce((s, l) => s + l.remainingPrincipalINR, 0) / 1e7).toFixed(1)} Cr.`,
+          summary: `Recorded equity base at ₹${(equityINR / 1e7).toFixed(1)} Cr; active bank debt ₹${(activeLoans.reduce((s, l) => s + l.remainingPrincipalINR, 0) / 1e7).toFixed(1)} Cr.${autonomy.highlights.some((item) => item.includes('equity')) ? ` Autopilot: ${autonomy.highlights.find((item) => item.includes('equity'))}` : ''}`,
         };
       case 'agent-risk':
         return {
           action: 'Monte Carlo Downside Watch',
-          summary: `Stress-testing +30% ATF spike & FX risk against ₹${cashCr} Cr liquid reserve.`,
+          summary: `Cash reserve is ₹${cashCr} Cr. A stress test was not run during this review; use the Finance stress-test tool for scenario ranges.`,
         };
       case 'agent-investor':
         return {
           action: 'ROI & Valuation Tracker',
-          summary: `Evaluating implied equity multiple across ₹${(equityINR / 1e7).toFixed(1)} Cr paid-in equity and ${fleet.length} planes.`,
+          summary: `Tracking ₹${(equityINR / 1e7).toFixed(1)} Cr starting capital and ${fleet.length} aircraft; no investor valuation was calculated this cycle.`,
         };
       case 'agent-invoice':
         return {
           action: 'Ledger Verification',
-          summary: `Audited ${ledgerCount} immutable double-entry ledger records; zero unverified postings.`,
+          summary: `${ledgerCount} immutable ledger records indexed. ${financeMonthStart.toISOString().slice(0, 7)} recorded ${financeEntries.length} income/expense entries; P&L totals reconcile to ₹${(financeRevenueINR / 1e7).toFixed(2)} Cr income and ₹${(financeExpensesINR / 1e7).toFixed(2)} Cr expense.`,
+        };
+      case 'agent-income':
+        return {
+          action: 'Income & Revenue Assurance',
+          summary: `${payrollMonth} recognized operating income is ₹${(financeRevenueINR / 1e7).toFixed(2)} Cr from posted, non-financing inflows. Founder contributions, equity and loans are excluded from revenue.`,
+        };
+      case 'agent-expense':
+        return {
+          action: 'Expense Category Review',
+          summary: topExpense
+            ? `${payrollMonth} largest expense category is ${topExpense[0]} at ₹${(topExpense[1] / 1e7).toFixed(2)} Cr; personal owner drawings are excluded from P&L expenses.`
+            : `No P&L expenses have been posted for ${payrollMonth}; the report distinguishes personal drawings from operating costs.`,
+        };
+      case 'agent-payroll':
+        return {
+          action: 'Payroll & Compensation Review',
+          summary: payrollResult?.status === 'DEFERRED'
+            ? `Payroll for ${payrollMonth} is unpaid pending ₹${(payrollResult.cashShortfallINR / 1e7).toFixed(2)} Cr in available cash. Current monthly run-rate ₹${(monthlyPayrollINR / 1e7).toFixed(2)} Cr for ${staff.length} employees plus MD compensation.`
+            : `${payrollResult?.status === 'PAID' ? `Payroll for ${payrollMonth} paid ₹${(payrollResult.totalPayrollINR / 1e7).toFixed(2)} Cr. ` : ''}Current monthly salary run-rate is ₹${(monthlyPayrollINR / 1e7).toFixed(2)} Cr for ${staff.length} employees including MD compensation.`,
+        };
+      case 'agent-pnl':
+        return {
+          action: 'Monthly Profit & Loss Report',
+          summary: `${payrollMonth} posted P&L: income ₹${(financeRevenueINR / 1e7).toFixed(2)} Cr less expenses ₹${(financeExpensesINR / 1e7).toFixed(2)} Cr = ${financeProfitLossINR < 0 ? 'loss' : 'profit'} ₹${(Math.abs(financeProfitLossINR) / 1e7).toFixed(2)} Cr.`,
         };
       case 'agent-bank':
         return {
@@ -450,7 +552,7 @@ export async function executeAllAgentsCycle(
           summary:
             equityINR <= 0 && cashINR <= 0
               ? 'RBI Gate: Strictly blocking unsecured debt at ₹0 equity; inject Seed Capital before applying.'
-              : `${loans.length} credit dossiers evaluated (${activeLoans.length} active facilities); DSCR >= 1.25x norm enforced.`,
+              : `${loans.length} loan records found (${activeLoans.length} active facilities). Each new application receives a separate simulated credit assessment.`,
         };
       default:
         return {
@@ -475,8 +577,8 @@ export async function executeAllAgentsCycle(
                   simDate,
                   action: upd.action,
                   reason: upd.summary,
-                  autonomousExecuted: true,
-                  amountINR: upd.amount ?? 0,
+                  autonomousExecuted: false,
+                  amountINR: 0,
                 },
               ],
               $slice: -25,

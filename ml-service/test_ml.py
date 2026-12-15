@@ -59,3 +59,42 @@ def test_route_hub_score_and_hotel_limit():
     )
     assert h.status_code == 200
     assert h.json()["recommended_limit"] == 18
+
+    low_demand = client.post(
+        "/predict/dynamic-pricing",
+        json={"days_to_dep": 21, "curr_lf": 28, "holiday_flag": 0, "comp_ratio": 1.0},
+    )
+    high_demand = client.post(
+        "/predict/dynamic-pricing",
+        json={"days_to_dep": 21, "curr_lf": 88, "holiday_flag": 1, "comp_ratio": 1.0},
+    )
+    assert low_demand.status_code == 200
+    assert high_demand.status_code == 200
+    assert low_demand.json()["optimal_price_multiplier"] < high_demand.json()["optimal_price_multiplier"]
+    assert low_demand.json()["lower_multiplier"] <= low_demand.json()["optimal_price_multiplier"]
+
+
+def test_model_rejects_out_of_domain_inputs():
+    choice = client.post(
+        "/predict/customer-choice",
+        json={"segment": "UNSUPPORTED", "bharat_fare_inr": -1},
+    )
+    assert choice.status_code == 422
+
+    hotel = client.post(
+        "/predict/hotel-limit",
+        json={"current_limit": 16, "monthly_occupancies": [0.8, 1.4]},
+    )
+    assert hotel.status_code == 422
+
+    pricing = client.post(
+        "/predict/dynamic-pricing",
+        json={"days_to_dep": 400, "curr_lf": 101},
+    )
+    assert pricing.status_code == 422
+
+    monte_carlo = client.post(
+        "/simulate/monte-carlo",
+        json={"starting_cash_inr": 1000, "n_runs": 1000000},
+    )
+    assert monte_carlo.status_code == 422

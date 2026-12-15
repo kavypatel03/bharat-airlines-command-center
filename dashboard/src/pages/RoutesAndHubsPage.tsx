@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Calendar, Compass, Layers, ArrowRightLeft, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { apiGet, apiPost, formatINR } from '../api/client.js';
 import { TermTooltip } from '../components/AviationUi.js';
+import { FlightCountdown, useSimulatedNow, type SimClock, type TrackedFlight } from '../components/FlightTracking.js';
 
 interface RouteRow {
   _id: string;
@@ -42,26 +43,32 @@ interface AdvisorSuggestion {
   reasoning: string;
 }
 
-export const RoutesAndHubsPage: React.FC<{ initialTab: 'ROUTES' | 'HUBS'; onRefreshGlobal: () => void }> = ({ initialTab, onRefreshGlobal }) => {
+export const RoutesAndHubsPage: React.FC<{
+  initialTab: 'ROUTES' | 'HUBS';
+  onRefreshGlobal: () => void;
+  simClock?: SimClock;
+}> = ({ initialTab, onRefreshGlobal, simClock: liveClock }) => {
   const [tab, setTab] = useState<'ROUTES' | 'HUBS' | 'ADVISOR' | 'TRANSIT'>(initialTab);
   const [routes, setRoutes] = useState<RouteRow[]>([]);
   const [templateRoutes, setTemplateRoutes] = useState<RouteRow[]>([]);
   const [hubScores, setHubScores] = useState<HubScore[]>([]);
   const [activeHubs, setActiveHubs] = useState<string[]>(['DEL', 'BOM', 'BLR']);
   const [suggestions, setSuggestions] = useState<AdvisorSuggestion[]>([]);
-  const [banks, setBanks] = useState<Record<string, Array<{ flightNumber: string; routeCode: string; aircraftRegistration: string; status: string; delayMinutes: number; delayReason?: string }>>>({});
+  const [banks, setBanks] = useState<Record<string, TrackedFlight[]>>({});
+  const [scheduleClock, setScheduleClock] = useState<SimClock>();
   const [fleet, setFleet] = useState<Array<{ _id: string; registration: string; modelCode: string; status: string }>>([]);
   const [schedForm, setSchedForm] = useState({ flightNumber: 'BH915', routeId: '', aircraftId: '', depIso: '2026-12-15T22:00:00Z', bankWave: 'NIGHT_INTL_BANK' });
   const [schedNotice, setSchedNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [connQuery, setConnQuery] = useState({ origin: 'FRA', dest: 'DEL' });
   const [connections, setConnections] = useState<Array<{ itinerary: string; mctMinutes: number; transitVisaNote: string; layoverTier: { tier: string; benefit: string }; bundledOneTicketFareINR: number; directCompetitorEstimateINR: number }>>([]);
+  const simNow = useSimulatedNow(liveClock ?? scheduleClock);
 
   const loadAll = async () => {
     const [rData, hData, advData, schData, fData] = await Promise.all([
       apiGet<{ routes: RouteRow[]; templateRoutes?: RouteRow[]; activeHubs: string[] }>('/routes'),
       apiGet<{ hubScores: HubScore[]; activeHubs: string[] }>('/routes/hubs/scores'),
       apiGet<{ suggestions: AdvisorSuggestion[] }>('/routes/advisor'),
-      apiGet<{ banks: typeof banks }>('/routes/schedule'),
+      apiGet<{ banks: typeof banks; simClock: SimClock }>('/routes/schedule'),
       apiGet<{ fleet: typeof fleet }>('/fleet'),
     ]);
     setRoutes(rData.routes);
@@ -70,6 +77,7 @@ export const RoutesAndHubsPage: React.FC<{ initialTab: 'ROUTES' | 'HUBS'; onRefr
     setActiveHubs(hData.activeHubs);
     setSuggestions(advData.suggestions);
     setBanks(schData.banks);
+    setScheduleClock(schData.simClock);
     setFleet(fData.fleet);
     setSchedForm((p) => ({
       ...p,
@@ -270,9 +278,12 @@ export const RoutesAndHubsPage: React.FC<{ initialTab: 'ROUTES' | 'HUBS'; onRefr
                 <div key={wave} className="p-3.5 rounded-xl border border-[#C9A24B]/30 space-y-2">
                   <div className="font-bold text-[#C9A24B]">{wave.replace(/_/g, ' ')}</div>
                   {(list ?? []).slice(0, 6).map((fl, i) => (
-                    <div key={i} className="p-2 rounded-lg bg-black/5 dark:bg-white/5 flex justify-between">
-                      <span><strong>{fl.flightNumber}</strong> ({fl.routeCode})</span>
-                      <span>{fl.delayMinutes > 0 ? `+${fl.delayMinutes}m` : fl.status}</span>
+                    <div key={fl._id ?? i} className="p-2 rounded-lg bg-black/5 dark:bg-white/5 space-y-1">
+                      <div className="flex justify-between gap-2">
+                        <span><strong>{fl.flightNumber}</strong> ({fl.routeCode}) · {fl.aircraftRegistration}</span>
+                        <span>{fl.delayMinutes > 0 ? `+${fl.delayMinutes}m` : fl.status}</span>
+                      </div>
+                      <FlightCountdown flight={fl} simNow={simNow} compact />
                     </div>
                   ))}
                 </div>

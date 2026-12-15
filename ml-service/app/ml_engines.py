@@ -166,6 +166,7 @@ class BharatAviationMLEngine:
             "xgboost_mae_lf_pct": round(float(mean_absolute_error(y_test, preds)), 2),
             "xgboost_r2": round(float(r2_score(y_test, preds)), 4),
             "samples_trained": len(X_train),
+            "provenance": "SIMULATED_SYNTHETIC_ROUTE_BENCHMARK",
         }
 
     def _train_pricing_elasticity_model(self) -> None:
@@ -174,11 +175,20 @@ class BharatAviationMLEngine:
         curr_lf = self.rng.uniform(15, 96, size=n_samples)
         holiday_flag = self.rng.choice([0, 1], size=n_samples, p=[0.75, 0.25])
         comp_ratio = self.rng.uniform(0.75, 1.35, size=n_samples)
-        days_boost = np.where(days_to_dep < 5, 0.28, np.where(days_to_dep < 14, 0.1, 0.0))
+        demand_sensitive_urgency = np.where(
+            days_to_dep < 5,
+            np.where(curr_lf >= 75, 0.18, -0.04),
+            np.where(days_to_dep < 14, np.where(curr_lf >= 65, 0.07, -0.025), 0.0),
+        )
         mult = np.clip(
-            0.88 + (curr_lf / 180.0) + days_boost + 0.14 * holiday_flag + (1.0 - comp_ratio) * 0.25 + self.rng.normal(0, 0.03, size=n_samples),
-            0.78,
-            1.75,
+            0.95
+            + ((curr_lf - 55.0) / 100.0) * 0.55
+            + demand_sensitive_urgency
+            + 0.12 * holiday_flag
+            + (1.0 - comp_ratio) * 0.2
+            + self.rng.normal(0, 0.035, size=n_samples),
+            0.75,
+            1.65,
         )
         df = pd.DataFrame(
             {
@@ -198,6 +208,30 @@ class BharatAviationMLEngine:
         self.model_metrics["dynamic_pricing"] = {
             "ridge_mae_multiplier": round(float(mean_absolute_error(y_test, preds)), 4),
             "ridge_r2": round(float(r2_score(y_test, preds)), 4),
+            "samples_trained": len(X_train),
+            "provenance": "SIMULATED_SYNTHETIC_PRICING_BENCHMARK",
+        }
+
+    def recommend_dynamic_price(
+        self, days_to_dep: float, curr_lf: float, holiday_flag: int, comp_ratio: float
+    ) -> dict:
+        row = pd.DataFrame(
+            [
+                {
+                    "days_to_dep": days_to_dep,
+                    "curr_lf": curr_lf,
+                    "holiday_flag": holiday_flag,
+                    "comp_ratio": comp_ratio,
+                }
+            ]
+        )
+        multiplier = float(self.pricing_ridge.predict(row)[0])
+        mae = self.model_metrics["dynamic_pricing"]["ridge_mae_multiplier"]
+        return {
+            "optimal_price_multiplier": round(float(np.clip(multiplier, 0.75, 1.65)), 3),
+            "lower_multiplier": round(float(np.clip(multiplier - mae, 0.75, 1.65)), 3),
+            "upper_multiplier": round(float(np.clip(multiplier + mae, 0.75, 1.65)), 3),
+            "provenance": "SIMULATED_SYNTHETIC_PRICING_BENCHMARK",
         }
 
     def _train_invoice_anomaly_detector(self) -> None:

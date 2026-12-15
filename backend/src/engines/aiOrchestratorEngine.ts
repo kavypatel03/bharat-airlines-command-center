@@ -7,6 +7,7 @@ import { FlightInstance } from '../models/FlightInstance.js';
 import { Route } from '../models/Route.js';
 import { Airport } from '../models/Airport.js';
 import { Staff } from '../models/Staff.js';
+import { AuditLedger } from '../models/AuditLedger.js';
 import { calculateMonthlyEmi } from './aviationMath.js';
 import { recordLedgerEntry } from './ledgerEngine.js';
 import { sseBus } from '../utils/sseBus.js';
@@ -20,7 +21,7 @@ export const AGENT_SEED_ROSTER = [
   { agentId: 'csuite-chro', name: 'Kavita Iyer', roleTitle: 'Chief Human Resources Officer (CHRO)', tier: 'C_SUITE', department: 'People & Rostering', voiceProfile: { pitch: 1.12, rate: 0.98, gender: 'F' as const, lang: 'en-IN', voiceSlot: 3, personaTone: 'People & Compliance Focused' } },
   { agentId: 'csuite-cso', name: 'Wg. Cdr. Rajeev Menon', roleTitle: 'Chief Safety Officer', tier: 'C_SUITE', department: 'Safety & Airworthiness', voiceProfile: { pitch: 0.76, rate: 0.90, gender: 'M' as const, lang: 'en-IN', voiceSlot: 4, personaTone: 'Zero-Compromise Aviation Safety' } },
   { agentId: 'csuite-occ', name: 'Sanjay Kulkarni', roleTitle: 'Head of Operations Control (OCC)', tier: 'C_SUITE', department: 'Control Room', voiceProfile: { pitch: 0.94, rate: 1.07, gender: 'M' as const, lang: 'en-IN', voiceSlot: 5, personaTone: 'Rapid Tactical Control' } },
-  { agentId: 'agent-pa', name: 'Aanya Sharma', roleTitle: 'MD Personal Briefing Assistant', tier: 'SPECIALIST', department: 'MD Office', voiceProfile: { pitch: 1.18, rate: 1.02, gender: 'F' as const, lang: 'en-IN', voiceSlot: 6, personaTone: 'Clear, Warm & Concise' } },
+  { agentId: 'agent-pa', name: 'Aanya Sharma', roleTitle: 'MD Personal Briefing Assistant', tier: 'SPECIALIST', department: 'MD Office', voiceProfile: { pitch: 1.08, rate: 0.98, gender: 'F' as const, lang: 'en-IN', voiceSlot: 0, personaTone: 'Clear, Warm & Concise' } },
   { agentId: 'agent-fleet', name: 'Devendra Rao', roleTitle: 'AI Fleet & Interior Advisor', tier: 'SPECIALIST', department: 'Fleet', voiceProfile: { pitch: 0.91, rate: 0.99, gender: 'M' as const, lang: 'en-IN', voiceSlot: 7, personaTone: 'Technical Benchmarking' } },
   { agentId: 'agent-route', name: 'Nandini Joshi', roleTitle: 'AI Route & Hub Strategist', tier: 'SPECIALIST', department: 'Network Planning', voiceProfile: { pitch: 1.09, rate: 1.06, gender: 'F' as const, lang: 'en-IN', voiceSlot: 8, personaTone: 'Hub & O&D Demand Driven' } },
   { agentId: 'agent-roster', name: 'Capt. Farhan Siddiqui', roleTitle: 'AI Crew & FDTL Rostering Engine', tier: 'SPECIALIST', department: 'Crew Operations', voiceProfile: { pitch: 0.88, rate: 1.02, gender: 'M' as const, lang: 'en-IN', voiceSlot: 9, personaTone: 'Rule-Strict Scheduler' } },
@@ -40,6 +41,10 @@ export const AGENT_SEED_ROSTER = [
   { agentId: 'agent-investor', name: 'Siddharth Parekh', roleTitle: 'Investor Valuation Agent', tier: 'SPECIALIST', department: 'Finance', voiceProfile: { pitch: 0.95, rate: 1.01, gender: 'M' as const, lang: 'en-IN', voiceSlot: 23, personaTone: 'ROI & Equity Dilution' } },
   { agentId: 'agent-invoice', name: 'Tanvi Gokhale', roleTitle: 'Invoice Reviewer & Procurement Auditor', tier: 'SPECIALIST', department: 'Finance', voiceProfile: { pitch: 1.20, rate: 1.08, gender: 'F' as const, lang: 'en-IN', voiceSlot: 24, personaTone: 'Line-by-Line Cost Auditor' } },
   { agentId: 'agent-bank', name: 'R. K. Venkataraman', roleTitle: 'Chief Credit Officer — Independent AI Bank', tier: 'BANK', department: 'External Credit Committee', voiceProfile: { pitch: 0.79, rate: 0.88, gender: 'M' as const, lang: 'en-IN', voiceSlot: 25, personaTone: 'Skeptical RBI-Norms Banker' } },
+  { agentId: 'agent-income', name: 'Rajat Sethi', roleTitle: 'Income & Revenue Assurance Analyst', tier: 'SPECIALIST', department: 'Finance', voiceProfile: { pitch: 0.98, rate: 1.04, gender: 'M' as const, lang: 'en-IN', voiceSlot: 26, personaTone: 'Revenue Integrity & Receivables' } },
+  { agentId: 'agent-expense', name: 'Payal Nair', roleTitle: 'Operating Expense Controller', tier: 'SPECIALIST', department: 'Finance', voiceProfile: { pitch: 1.12, rate: 1.02, gender: 'F' as const, lang: 'en-IN', voiceSlot: 27, personaTone: 'Cost Allocation & Variance Review' } },
+  { agentId: 'agent-payroll', name: 'Anil Desai', roleTitle: 'Payroll & Compensation Controller', tier: 'SPECIALIST', department: 'Finance', voiceProfile: { pitch: 0.89, rate: 0.97, gender: 'M' as const, lang: 'en-IN', voiceSlot: 28, personaTone: 'Accurate, Timely Payroll' } },
+  { agentId: 'agent-pnl', name: 'Deepa Menon', roleTitle: 'Management Profit & Loss Reporter', tier: 'SPECIALIST', department: 'Finance', voiceProfile: { pitch: 1.17, rate: 0.99, gender: 'F' as const, lang: 'en-IN', voiceSlot: 29, personaTone: 'Evidence-Based Reporting' } },
 ] as const;
 
 export async function tryOllamaText(prompt: string): Promise<string | null> {
@@ -149,31 +154,48 @@ export async function evaluateLoanWithAiBank(params: {
     Aircraft.find({ acquisitionMode: 'PURCHASED', status: { $ne: 'RETIRED' } }),
   ]);
 
+  const simTime = simState?.simTime ?? new Date();
+  const observationStart = new Date(simTime.getTime() - 90 * 24 * 60 * 60 * 1000);
+  const operatingLedger = await AuditLedger.find({
+    simDate: { $gte: observationStart, $lte: simTime },
+    entryNumber: { $gt: simState?.ledgerStartEntryNumber ?? 0 },
+    direction: { $in: ['INFLOW', 'OUTFLOW'] },
+  })
+    .select('direction subSection amountINR')
+    .lean();
   const cashBalance = simState?.cashBalanceINR ?? 0;
-  const totalRevenue = simState?.totalRevenueINR ?? 0;
-  const totalExpense = simState?.totalExpenseINR ?? 0;
   const existingDebt = existingLoans.reduce((s, l) => s + (l.remainingPrincipalINR || l.approvedAmountINR), 0);
   const ownedFleetValue = fleet.reduce((s, a) => s + a.currentValuationINR, 0);
-  const equityBase = Math.max(0, (simState?.startingCapitalINR ?? 0) + Math.max(0, totalRevenue - totalExpense) - existingDebt);
-
-  const newTotalDebt = existingDebt + params.requestedAmountINR;
-  const debtToEquityRatio = equityBase > 0 ? Number((newTotalDebt / equityBase).toFixed(2)) : 99.9;
-
-  // Collateral valuation: owned aircraft (65% LTV) + 40% of liquid cash reserves
-  const collateralValueINR = ownedFleetValue * 0.65 + cashBalance * 0.4 + (cashBalance > 0 && (params.collateralOffered.toLowerCase().includes('sovereign') || params.collateralOffered.toLowerCase().includes('aircraft')) ? params.requestedAmountINR * 0.25 : 0);
-  const collateralCoveragePct = Number(((collateralValueINR / Math.max(1, params.requestedAmountINR)) * 100).toFixed(1));
-
-  // Annualized operating cash flow vs annual debt service (RBI corporate infrastructure norm >= 1.25x DSCR)
+  const operatingIncomeINR = operatingLedger
+    .filter((entry) => entry.direction === 'INFLOW' && !['LOANS', 'INVESTOR_SHARES', 'FOUNDER_CONTRIBUTIONS'].includes(entry.subSection))
+    .reduce((sum, entry) => sum + entry.amountINR, 0);
+  const operatingExpenseINR = operatingLedger
+    .filter((entry) => entry.direction === 'OUTFLOW' && !['MD_PERSONAL_DRAWS', 'AIRCRAFT_PURCHASES'].includes(entry.subSection))
+    .reduce((sum, entry) => sum + entry.amountINR, 0);
+  const operatingCashFlow90dINR = operatingIncomeINR - operatingExpenseINR;
+  const annualOperatingCashFlowINR = Math.max(0, operatingCashFlow90dINR * (365 / 90));
+  const equityBase = Math.max(
+    0,
+    (simState?.startingCapitalINR ?? 0) + Math.max(0, operatingCashFlow90dINR) - existingDebt
+  );
+  const averageQuarterlyOperatingCostsINR = operatingExpenseINR;
+  const excessCashAfterReserveINR = Math.max(0, cashBalance - averageQuarterlyOperatingCostsINR);
+  const eligibleCollateralINR = Math.round(ownedFleetValue * 0.6 + excessCashAfterReserveINR * 0.5);
+  const existingAnnualDebtService = existingLoans.reduce((s, l) => s + l.monthlyEmiINR * 12, 0);
   const baseInterestRate = 9.75;
   const estEmi = calculateMonthlyEmi(params.requestedAmountINR, baseInterestRate, params.tenureMonths);
-  const existingAnnualDebtService = existingLoans.reduce((s, l) => s + l.monthlyEmiINR * 12, 0);
-  const annualOperatingMargin = Math.max(0, (totalRevenue - totalExpense) * 0.85 + cashBalance * 0.14);
-  const dscrRatio = Number((annualOperatingMargin / Math.max(1, estEmi * 12 + existingAnnualDebtService)).toFixed(2));
+  const debtToEquityRatio = equityBase > 0
+    ? Number(((existingDebt + params.requestedAmountINR) / equityBase).toFixed(2))
+    : 99.9;
+  const collateralCoveragePct = Number(((eligibleCollateralINR / Math.max(1, params.requestedAmountINR)) * 100).toFixed(1));
+  const dscrRatio = Number(
+    (annualOperatingCashFlowINR / Math.max(1, estEmi * 12 + existingAnnualDebtService)).toFixed(2)
+  );
 
   const hardQuestions = [
-    `Your projected Debt-to-Equity ratio rises to ${debtToEquityRatio}x. If ATF fuel prices jump 25% next quarter, how will Bharat Airlines protect DSCR (${dscrRatio}x)?`,
-    `Collateral coverage stands at ${collateralCoveragePct}% (${params.collateralOffered}). What ring-fenced cash escrow or aircraft charge backs this facility under RBI guidelines?`,
-    `Why should the credit committee fund ₹${(params.requestedAmountINR / 1e7).toFixed(1)} Cr via debt rather than operating leases or promoter equity?`,
+    `The trailing 90-day operating cash flow is ₹${operatingCashFlow90dINR.toLocaleString('en-IN')}. What evidence supports repayment if this trend continues?`,
+    `Only ₹${eligibleCollateralINR.toLocaleString('en-IN')} of cash and owned-aircraft value qualifies under the simulator's collateral haircut; unsupported collateral descriptions are not valued.`,
+    `After the requested facility, debt-to-equity is ${debtToEquityRatio}x and stressed debt-service coverage is ${dscrRatio}x.`,
   ];
 
   let status: 'APPROVED' | 'APPROVED_HIGHER_RATE' | 'REJECTED' = 'APPROVED';
@@ -182,24 +204,24 @@ export async function evaluateLoanWithAiBank(params: {
   let rbiNormStatus: 'COMPLIANT' | 'BORDERLINE' | 'NON_COMPLIANT' = 'COMPLIANT';
   let decisionReason = '';
 
-  if (equityBase <= 0 && cashBalance <= 0) {
+  if (!simState || operatingIncomeINR < 25_000_000 || operatingCashFlow90dINR <= 0) {
     status = 'REJECTED';
     approvedAmount = 0;
     rbiNormStatus = 'NON_COMPLIANT';
-    decisionReason = 'REJECTED — Day-0 Zero Equity Balance Sheet: Airline currently holds ₹0 promoter equity and ₹0 collateral. Inject Founder Seed Equity under Finance -> Seed & Equity Capital first.';
-  } else if (debtToEquityRatio > 2.8 || dscrRatio < 1.05 || collateralCoveragePct < 55) {
+    decisionReason = `REJECTED — insufficient demonstrated repayment capacity. Trailing 90-day operating income is ₹${operatingIncomeINR.toLocaleString('en-IN')} and net operating cash flow is ₹${operatingCashFlow90dINR.toLocaleString('en-IN')}; cash reserves and planned demand are not treated as recurring operating income.`;
+  } else if (equityBase <= 0 || debtToEquityRatio > 2.5 || dscrRatio < 1.25 || collateralCoveragePct < 100) {
     status = 'REJECTED';
     approvedAmount = 0;
     rbiNormStatus = 'NON_COMPLIANT';
-    decisionReason = `REJECTED under RBI Corporate Prudential Norms: DSCR (${dscrRatio}x < 1.15x minimum), Debt/Equity (${debtToEquityRatio}x), or insufficient collateral (${collateralCoveragePct}%). Strengthen equity or reduce loan request.`;
-  } else if (debtToEquityRatio > 1.8 || dscrRatio < 1.35 || collateralCoveragePct < 95 || params.mdPitchExplanation.trim().length < 20) {
+    decisionReason = `REJECTED under the simulator's conservative credit gates: equity ₹${equityBase.toLocaleString('en-IN')}, debt/equity ${debtToEquityRatio}x, DSCR ${dscrRatio}x (minimum 1.25x), collateral coverage ${collateralCoveragePct}% (minimum 100%).`;
+  } else if (debtToEquityRatio > 1.5 || dscrRatio < 1.5 || collateralCoveragePct < 150 || params.mdPitchExplanation.trim().length < 20) {
     status = 'APPROVED_HIGHER_RATE';
     finalRate = Number((baseInterestRate + 2.35).toFixed(2));
-    approvedAmount = Math.round(params.requestedAmountINR * 0.85);
+    approvedAmount = Math.round(params.requestedAmountINR * 0.75);
     rbiNormStatus = 'BORDERLINE';
-    decisionReason = `CONDITIONALLY APPROVED AT HIGHER RISK RATE (${finalRate}% p.a., 85% sanction = ₹${(approvedAmount / 1e7).toFixed(2)} Cr). Credit Committee cites borderline DSCR (${dscrRatio}x) and asks for quarterly cash covenant reporting.`;
+    decisionReason = `CONDITIONALLY APPROVED AT HIGHER RISK RATE (${finalRate}% p.a., 75% of request = ₹${approvedAmount.toLocaleString('en-IN')}). Quarterly operating cash-flow and collateral covenants apply.`;
   } else {
-    decisionReason = `APPROVED at ${finalRate}% p.a. Strong DSCR (${dscrRatio}x), prudent leverage (${debtToEquityRatio}x D/E), and ${collateralCoveragePct}% asset coverage satisfy RBI prudential norms.`;
+    decisionReason = `APPROVED at ${finalRate}% p.a. Trailing 90-day operating cash flow annualizes to ₹${Math.round(annualOperatingCashFlowINR).toLocaleString('en-IN')}; DSCR ${dscrRatio}x, debt/equity ${debtToEquityRatio}x, collateral coverage ${collateralCoveragePct}%.`;
   }
 
   const finalMonthlyEmi = approvedAmount > 0 ? calculateMonthlyEmi(approvedAmount, finalRate, params.tenureMonths) : 0;
@@ -223,6 +245,10 @@ export async function evaluateLoanWithAiBank(params: {
       rbiNormStatus,
       hardQuestions,
       decisionReason,
+      operatingIncome90dINR: operatingIncomeINR,
+      operatingCashFlow90dINR,
+      eligibleCollateralINR,
+      existingDebtINR: existingDebt,
     },
     aiAdviceSnapshot: params.aiAdviceSnapshot,
     appliedAt: simState?.simTime ?? new Date(),

@@ -25,8 +25,11 @@ import {
   SlidersHorizontal,
   LogIn,
   LogOut,
+  Bot,
+  Power,
   Menu,
   X,
+  UserRound,
 } from 'lucide-react';
 import { API_BASE, apiGet, apiPost } from './api/client.js';
 import { BrandLogo } from './components/BrandLogo.js';
@@ -40,6 +43,14 @@ import { CrewAndFuelPage } from './pages/CrewAndFuelPage.js';
 import { CommercialPages } from './pages/CommercialPages.js';
 import { FinanceAndLegalPages } from './pages/FinanceAndLegalPages.js';
 import { OperationsAndReportsPages } from './pages/OperationsAndReportsPages.js';
+import { MdProfilePage } from './pages/MdProfilePage.js';
+import type { AirportTrackingItem, RouteTrackingItem, TrackedFlight } from './components/FlightTracking.js';
+
+type AppNetworkData = {
+  airports: AirportTrackingItem[];
+  routes: RouteTrackingItem[];
+  flights: TrackedFlight[];
+};
 
 type NavId =
   | 'HOME'
@@ -53,6 +64,7 @@ type NavId =
   | 'CORPORATE'
   | 'HOTELS_PARTNERS'
   | 'FINANCE'
+  | 'MD_PROFILE'
   | 'OPERATIONS'
   | 'LEGAL'
   | 'REPORTS';
@@ -66,6 +78,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: 'HOME', label: 'Command Home', icon: LayoutDashboard },
       { id: 'OPERATIONS', label: 'Operations & Safety', icon: Radio },
+      { id: 'MD_PROFILE', label: 'MD Profile & Founder Ledger', icon: UserRound },
     ],
   },
   {
@@ -90,9 +103,9 @@ const NAV_GROUPS: Array<{
   {
     heading: 'Governance & AI',
     items: [
-      { id: 'FINANCE', label: 'Finance & AI Bank', icon: Landmark },
+      { id: 'FINANCE', label: 'Finance & Management Reports', icon: Landmark },
       { id: 'LEGAL', label: 'DGCA & Legal Engine', icon: Scale },
-      { id: 'REPORTS', label: 'Reports & 26 AI Team', icon: FileBarChart2 },
+      { id: 'REPORTS', label: 'Reports & 30 AI Team', icon: FileBarChart2 },
     ],
   },
 ];
@@ -105,31 +118,52 @@ export default function App() {
 
   const [activeNav, setActiveNav] = useState<NavId>('HOME');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [darkMode, setDarkMode] = useState<boolean>(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => localStorage.getItem('bh_theme') === 'dark');
+  const [wallClockNow, setWallClockNow] = useState(() => new Date());
   const [simpleMode, setSimpleMode] = useState<boolean>(false);
   const [overview, setOverview] = useState<React.ComponentProps<typeof HomeCommandPage>['overview']>(null);
-  const [networkData, setNetworkData] = useState<{ airports: never[]; routes: never[]; flights: never[] }>({
+  const [networkData, setNetworkData] = useState<AppNetworkData>({
     airports: [],
     routes: [],
     flights: [],
   });
-  const [agents, setAgents] = useState<Array<{ agentId: string; name: string; roleTitle: string; tier: string; voiceProfile: { pitch: number; rate: number } }>>([]);
+  const [agents, setAgents] = useState<Array<{
+    agentId: string;
+    name: string;
+    roleTitle: string;
+    tier: string;
+    voiceProfile: {
+      pitch: number;
+      rate: number;
+      gender?: 'M' | 'F';
+      lang?: string;
+      voiceSlot?: number;
+      personaTone?: string;
+    };
+  }>>([]);
   const [drilldown, setDrilldown] = useState<DrilldownPayload | null>(null);
   const [paOpen, setPaOpen] = useState(false);
   const [boardroomOpen, setBoardroomOpen] = useState(false);
   const [tutorialOpen, setTutorialOpen] = useState(false);
   const [liveToast, setLiveToast] = useState('');
+  const [autopilotBusy, setAutopilotBusy] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
+    localStorage.setItem('bh_theme', darkMode ? 'dark' : 'light');
   }, [darkMode]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setWallClockNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const refreshAll = async () => {
     try {
       const [ov, net, ops, ag] = await Promise.all([
         apiGet<NonNullable<typeof overview>>('/sim/overview'),
-        apiGet<{ airports: never[]; routes: never[] }>('/routes'),
-        apiGet<{ flights: never[] }>('/operations/control-room'),
+        apiGet<{ airports: AirportTrackingItem[]; routes: RouteTrackingItem[] }>('/routes'),
+        apiGet<{ flights: TrackedFlight[] }>('/operations/control-room'),
         apiGet<{ agents: typeof agents }>('/agents'),
       ]);
       setOverview(ov);
@@ -142,7 +176,23 @@ export default function App() {
 
   useEffect(() => {
     if (!loggedIn) return;
-    void refreshAll();
+    const kickoffAutopilot = async () => {
+      try {
+        const result = await apiPost<{ enabled: boolean; actionsExecuted: number; highlights: string[] }>(
+          '/sim/autopilot/run',
+          {}
+        );
+        if (result.highlights.length > 0) {
+          setLiveToast(`Autopilot: ${result.highlights.join(' ')}`);
+          setTimeout(() => setLiveToast(''), 9000);
+        }
+      } catch (error) {
+        setLiveToast(`Autopilot could not complete its startup check: ${(error as Error).message}`);
+      } finally {
+        await refreshAll();
+      }
+    };
+    void kickoffAutopilot();
     const es = new EventSource(`${API_BASE}/sim/stream`);
     es.addEventListener('booking.created', (e) => {
       const parsed = JSON.parse((e as MessageEvent).data) as { payload: { pnr: string; flightNumber: string; source: string } };
@@ -200,10 +250,42 @@ export default function App() {
     await refreshAll();
   };
 
+  const toggleAutopilot = async () => {
+    const enabled = !overview?.simState.autopilotEnabled;
+    setAutopilotBusy(true);
+    try {
+      await apiPost('/sim/settings', { autopilotEnabled: enabled }, 'PATCH');
+      if (enabled) {
+        const result = await apiPost<{ highlights: string[] }>('/sim/autopilot/run', {});
+        if (result.highlights.length > 0) setLiveToast(`Autopilot: ${result.highlights.join(' ')}`);
+      } else {
+        setLiveToast('Autopilot paused. Existing flights continue; no new autonomous funding, hiring, or deployment actions will start.');
+      }
+      await refreshAll();
+    } catch (error) {
+      setLiveToast(`Unable to change autopilot mode: ${(error as Error).message}`);
+    } finally {
+      setAutopilotBusy(false);
+    }
+  };
+
+  const runAutopilotNow = async () => {
+    setAutopilotBusy(true);
+    try {
+      const result = await apiPost<{ enabled: boolean; highlights: string[] }>('/sim/autopilot/run', {});
+      setLiveToast(result.highlights.join(' ') || (result.enabled ? 'Autopilot check complete; no new action was required.' : 'Autopilot is paused.'));
+      await refreshAll();
+    } catch (error) {
+      setLiveToast(`Autopilot could not complete its run: ${(error as Error).message}`);
+    } finally {
+      setAutopilotBusy(false);
+    }
+  };
+
   if (!loggedIn) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-[#2B0B24] text-[#F8F3E8]">
-        <form onSubmit={handleMdLogin} className="bg-[#FFFDF8] text-[#2B0B24] border border-[#C9A24B] rounded-3xl shadow-2xl max-w-md w-full p-8 space-y-5 text-center">
+      <div className="min-h-screen flex items-center justify-center p-4 bg-[#47143D] text-[#F8F3E8]">
+      <form onSubmit={handleMdLogin} className="bg-[#FFFDF8] text-[#2B0B24] border border-[#C9A24B] rounded-3xl shadow-2xl max-w-md w-full p-8 space-y-5 text-center">
           <div className="flex justify-center">
             <BrandLogo variant="on-purple" />
           </div>
@@ -235,9 +317,14 @@ export default function App() {
   const simTimeDisplay = overview?.simState?.simTime
     ? new Date(overview.simState.simTime).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' })
     : 'Initializing...';
+  const wallClockDisplay = wallClockNow.toLocaleString('en-IN', {
+    dateStyle: 'medium',
+    timeStyle: 'medium',
+    timeZone: 'Asia/Kolkata',
+  });
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-[var(--bh-bg)] text-[var(--bh-text)]">
       {/* Left Navigation Sidebar (Grouped Executive Sections) */}
       <aside className="lg:w-72 shrink-0 bg-[#47143D] text-[#F8F3E8] border-b lg:border-b-0 lg:border-r border-[#C9A24B]/35 flex flex-col">
         <div className="p-4 border-b border-[#C9A24B]/25 flex items-center justify-between lg:justify-center">
@@ -284,6 +371,18 @@ export default function App() {
         </nav>
 
         <div className="hidden lg:block p-3 border-t border-[#C9A24B]/25 space-y-2 text-[11px]">
+          <div className="p-3 rounded-xl bg-[#1A0616] border border-[#C9A24B]/35">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-bold text-[#F6E2A8]"><Bot className="w-4 h-4" /> AI Operations</span>
+              <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${overview?.simState?.autopilotEnabled ? 'bg-[#2D6A4F]/30 text-[#75D3A4]' : 'bg-white/10 text-white/65'}`}>
+                {overview?.simState?.autopilotEnabled ? 'AUTO' : 'PAUSED'}
+              </span>
+            </div>
+            <p className="mt-1.5 text-[10px] leading-relaxed text-white/65">Simulated capital, fleet, crew and route plans run within cash and aviation safety limits.</p>
+            <button onClick={toggleAutopilot} disabled={autopilotBusy} className="mt-2 inline-flex items-center gap-1.5 font-semibold text-[#F6E2A8] hover:text-white disabled:opacity-50">
+              <Power className="w-3.5 h-3.5" /> {overview?.simState?.autopilotEnabled ? 'Pause Autopilot' : 'Resume Autopilot'}
+            </button>
+          </div>
           <div className="p-2.5 rounded-xl bg-black/25 border border-[#C9A24B]/30 space-y-1">
             <div className="flex items-center justify-between font-bold text-[#F6E2A8]">
               <span>● Live War Room</span>
@@ -303,9 +402,12 @@ export default function App() {
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0">
         {/* Sticky Frosted Executive Top Bar */}
-        <header className="sticky top-0 z-30 backdrop-blur-md bg-[#FFFDF8]/92 dark:bg-[#250A20]/92 border-b border-[#C9A24B]/40 px-4 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+        <header className="sticky top-0 z-30 backdrop-blur-md bg-[#FFFDF8]/95 dark:bg-[#280B22]/95 border-b border-[#C9A24B]/35 px-4 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="px-3 py-1.5 rounded-xl bg-[#47143D] text-[#F6E2A8] border border-[#C9A24B]/60 font-mono-code font-bold shadow-xs">
+            <span className="px-3 py-1.5 rounded-xl bg-[var(--bh-surface-muted)] text-[var(--bh-text)] border border-[var(--bh-border)] font-mono-code font-semibold">
+              IST NOW: {wallClockDisplay}
+            </span>
+            <span className="px-3 py-1.5 rounded-xl bg-[#47143D] dark:bg-[#752A67] text-[#F6E2A8] border border-[#C9A24B]/60 font-mono-code font-bold shadow-xs">
               SIM: {simTimeDisplay} IST
             </span>
             <div className="inline-flex items-center gap-1 p-1 rounded-xl border border-[#C9A24B]/45 bg-black/[0.03] dark:bg-white/[0.04]">
@@ -327,6 +429,26 @@ export default function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={toggleAutopilot}
+              disabled={autopilotBusy}
+              className={`px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 ${
+                overview?.simState.autopilotEnabled
+                  ? 'bg-[#2D6A4F]/10 border-[#2D6A4F]/35 text-[#2D6A4F] dark:text-[#75D3A4]'
+                  : 'bg-black/5 border-[var(--bh-border)] text-[var(--bh-text-secondary)]'
+              }`}
+              title="Pause or resume the autonomous airline operating workflow"
+            >
+              <Bot className="w-4 h-4" /> Autopilot {overview?.simState.autopilotEnabled ? 'ON' : 'OFF'}
+            </button>
+            <button
+              onClick={runAutopilotNow}
+              disabled={autopilotBusy || !overview?.simState.autopilotEnabled}
+              className="px-3 py-2 rounded-xl border border-[#C9A24B]/50 bg-[#C9A24B]/10 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40"
+              title="Run one autonomous startup and operations check now"
+            >
+              <Play className="w-3.5 h-3.5" /> Run Autopilot
+            </button>
             <button onClick={() => setPaOpen(true)} className="bh-btn-primary px-3.5 py-2 text-xs font-semibold inline-flex items-center gap-1.5">
               <Volume2 className="w-3.5 h-3.5 text-[#C9A24B]" /> Listen Briefing
             </button>
@@ -372,9 +494,17 @@ export default function App() {
               onNavigate={(nav) => setActiveNav(nav)}
             />
           )}
-          {activeNav === 'FLEET' && <FleetPage onRefreshGlobal={() => void refreshAll()} simpleMode={simpleMode} onGoFinance={() => setActiveNav('FINANCE')} />}
+          {activeNav === 'FLEET' && (
+            <FleetPage
+              onRefreshGlobal={() => void refreshAll()}
+              simpleMode={simpleMode}
+              onGoFinance={() => setActiveNav('FINANCE')}
+              flights={networkData.flights}
+              simClock={overview?.simState}
+            />
+          )}
           {(activeNav === 'ROUTES' || activeNav === 'HUBS') && (
-            <RoutesAndHubsPage initialTab={activeNav} onRefreshGlobal={() => void refreshAll()} />
+            <RoutesAndHubsPage initialTab={activeNav} onRefreshGlobal={() => void refreshAll()} simClock={overview?.simState} />
           )}
           {(activeNav === 'CREW' || activeNav === 'FUEL') && (
             <CrewAndFuelPage initialSection={activeNav} onRefreshGlobal={() => void refreshAll()} />
@@ -385,14 +515,24 @@ export default function App() {
           {(activeNav === 'FINANCE' || activeNav === 'LEGAL') && (
             <FinanceAndLegalPages activeSection={activeNav} onRefreshGlobal={() => void refreshAll()} onDrilldown={setDrilldown} />
           )}
+          {activeNav === 'MD_PROFILE' && <MdProfilePage onRefreshGlobal={() => void refreshAll()} />}
           {(activeNav === 'OPERATIONS' || activeNav === 'REPORTS') && (
-            <OperationsAndReportsPages activeSection={activeNav} onRefreshGlobal={() => void refreshAll()} />
+            <OperationsAndReportsPages
+              activeSection={activeNav}
+              onRefreshGlobal={() => void refreshAll()}
+              flights={networkData.flights}
+              simClock={overview?.simState}
+            />
           )}
         </main>
       </div>
 
       <FormulaDrilldownModal payload={drilldown} onClose={() => setDrilldown(null)} />
-      <PersonalAssistantModal open={paOpen} onClose={() => setPaOpen(false)} />
+      <PersonalAssistantModal
+        open={paOpen}
+        onClose={() => setPaOpen(false)}
+        onNavigate={(page) => setActiveNav(page)}
+      />
       <VoiceBoardroomModal
         open={boardroomOpen}
         onClose={() => setBoardroomOpen(false)}

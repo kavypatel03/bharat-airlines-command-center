@@ -1,6 +1,13 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { env } from '../config/env.js';
 import mlWeights from '../config/mlWeights.json';
+import {
+  CUSTOMER_SEGMENTS,
+  predictCustomerChoice,
+  recommendDynamicPrice,
+  scoreRouteHub,
+} from '../engines/mlInferenceEngine.js';
 
 export const mlProxyRouter = Router();
 
@@ -41,67 +48,45 @@ mlProxyRouter.get('/ml/metrics', async (_req, res) => {
 });
 
 mlProxyRouter.post('/ml/customer-choice', async (req, res) => {
-  const remote = await callMl<Record<string, unknown>>('/predict/customer-choice', 'POST', req.body);
-  if (remote) {
-    res.json({ source: 'PYTHON_FASTAPI_ML', ...remote });
+  const parsed = z.object({
+    segment: z.enum(CUSTOMER_SEGMENTS).default('FAMILY'),
+    bharat_fare_inr: z.number().finite().positive().default(14800),
+    comp_fare_inr: z.number().finite().positive().default(16500),
+    bharat_rating: z.number().finite().min(0).max(5).default(4.6),
+    comp_rating: z.number().finite().min(0).max(5).default(4.7),
+    time_diff_min: z.number().finite().min(-1440).max(1440).default(15),
+    loyalty_score: z.number().finite().min(0).max(1).default(0.5),
+    celebration_perk: z.number().int().min(0).max(1).default(0),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid customer-choice input', details: parsed.error.issues });
     return;
   }
 
-  const {
-    segment = 'FAMILY',
-    bharat_fare_inr = 14800,
-    comp_fare_inr = 16500,
-    bharat_rating = 4.6,
-    comp_rating = 4.7,
-    time_diff_min = 15,
-    loyalty_score = 0.5,
-    celebration_perk = 0,
-  } = req.body as Record<string, number | string>;
-
-  const cfg = mlWeights.customer_choice;
-  let logit = cfg.intercept;
-  const segIndex = cfg.segments.indexOf(String(segment));
-  if (segIndex >= 0) logit += cfg.coef[segIndex];
-
-  const nums = [
-    Number(bharat_fare_inr) / Math.max(1, Number(comp_fare_inr)),
-    Number(bharat_rating) - Number(comp_rating),
-    Math.abs(Number(time_diff_min)),
-    Number(loyalty_score),
-    Number(celebration_perk),
-  ];
-
-  const offset = cfg.segments.length;
-  for (let i = 0; i < nums.length; i++) {
-    const z = (nums[i] - cfg.scaler_mean[i]) / cfg.scaler_scale[i];
-    logit += z * cfg.coef[offset + i];
+  try {
+    res.json(await predictCustomerChoice(parsed.data));
+  } catch (error) {
+    res.status(502).json({ error: (error as Error).message });
   }
-
-  const prob = Number((1 / (1 + Math.exp(-logit))).toFixed(4));
-  res.json({
-    source: 'PYTHON_EXPORTED_WEIGHTS_ON_NODE',
-    segment,
-    bharat_choice_probability: prob,
-    uncertainty_band: {
-      worst_case_prob: Number(Math.max(0.02, prob - 0.09).toFixed(4)),
-      expected_prob: prob,
-      best_case_prob: Number(Math.min(0.98, prob + 0.09).toFixed(4)),
-    },
-  });
 });
 
 mlProxyRouter.post('/ml/monte-carlo', async (req, res) => {
-  const remote = await callMl<Record<string, unknown>>('/simulate/monte-carlo', 'POST', req.body);
+  const parsed = z.object({
+    starting_cash_inr: z.number().finite().min(0).max(1e15).default(18450000000),
+    base_monthly_rev_inr: z.number().finite().min(0).max(1e15).default(520000000),
+    base_monthly_cost_inr: z.number().finite().min(0).max(1e15).default(435000000),
+    n_runs: z.number().int().min(100).max(10000).default(1000),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid Monte Carlo input', details: parsed.error.issues });
+    return;
+  }
+  const remote = await callMl<Record<string, unknown>>('/simulate/monte-carlo', 'POST', parsed.data);
   if (remote) {
     res.json({ source: 'PYTHON_FASTAPI_ML', ...remote });
     return;
   }
-  const {
-    starting_cash_inr = 18450000000,
-    base_monthly_rev_inr = 520000000,
-    base_monthly_cost_inr = 435000000,
-    n_runs = 1000,
-  } = req.body as Record<string, number>;
+  const { starting_cash_inr, base_monthly_rev_inr, base_monthly_cost_inr, n_runs } = parsed.data;
 
   // Deterministic Box-Muller Monte Carlo directly inside Node Serverless
   const results: number[] = [];
@@ -142,44 +127,50 @@ mlProxyRouter.post('/ml/monte-carlo', async (req, res) => {
 });
 
 mlProxyRouter.post('/ml/route-hub-score', async (req, res) => {
-  const remote = await callMl<Record<string, unknown>>('/predict/route-hub-score', 'POST', req.body);
-  if (remote) {
-    res.json({ source: 'PYTHON_FASTAPI_ML', ...remote });
+  const parsed = z.object({
+    direct_km: z.number().finite().positive().max(25000).default(10500),
+    detour_pct: z.number().finite().min(0).max(200).default(6.4),
+    local_demand: z.number().finite().min(0).max(1000000).default(340),
+    conn_demand: z.number().finite().min(0).max(1000000).default(280),
+    free_slots: z.number().finite().min(0).max(1000).default(8),
+    fare_advantage_pct: z.number().finite().min(-100).max(500).default(16),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid route/hub scoring input', details: parsed.error.issues });
     return;
   }
-  const {
-    detour_pct = 6.4,
-    local_demand = 340,
-    conn_demand = 280,
-    free_slots = 8,
-    fare_advantage_pct = 16,
-  } = req.body as Record<string, number>;
-  const predLf = Math.min(
-    96,
-    Math.max(
-      32,
-      52 - detour_pct * 1.15 + local_demand / 40 + conn_demand / 35 + free_slots * 0.45 + fare_advantage_pct * 0.75
-    )
-  );
-  res.json({
-    source: 'PYTHON_EXPORTED_WEIGHTS_ON_NODE',
-    predicted_load_factor_pct: Number(predLf.toFixed(1)),
-    best_case_lf_pct: Number(Math.min(97, predLf + 7.5).toFixed(1)),
-    worst_case_lf_pct: Number(Math.max(28, predLf - 9).toFixed(1)),
-    hub_score_100: Number(Math.min(99, Math.max(10, predLf * 1.04 - detour_pct * 0.6)).toFixed(1)),
-  });
+  res.json(await scoreRouteHub(parsed.data));
+});
+
+mlProxyRouter.post('/ml/dynamic-pricing', async (req, res) => {
+  const parsed = z.object({
+    days_to_dep: z.number().finite().min(0).max(365).default(21),
+    curr_lf: z.number().finite().min(0).max(100).default(65),
+    holiday_flag: z.number().int().min(0).max(1).default(0),
+    comp_ratio: z.number().finite().min(0.1).max(5).default(1),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid dynamic-pricing input', details: parsed.error.issues });
+    return;
+  }
+  res.json(await recommendDynamicPrice(parsed.data));
 });
 
 mlProxyRouter.post('/ml/hotel-limit', async (req, res) => {
-  const remote = await callMl<Record<string, unknown>>('/predict/hotel-limit', 'POST', req.body);
+  const parsed = z.object({
+    current_limit: z.number().int().min(0).max(10000).default(16),
+    monthly_occupancies: z.array(z.number().finite().min(0).max(1)).max(120).default([0.78, 0.88, 0.94, 0.96]),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid hotel-limit input', details: parsed.error.issues });
+    return;
+  }
+  const remote = await callMl<Record<string, unknown>>('/predict/hotel-limit', 'POST', parsed.data);
   if (remote) {
     res.json({ source: 'PYTHON_FASTAPI_ML', ...remote });
     return;
   }
-  const { current_limit = 16, monthly_occupancies = [0.78, 0.88, 0.94, 0.96] } = req.body as {
-    current_limit?: number;
-    monthly_occupancies?: number[];
-  };
+  const { current_limit, monthly_occupancies } = parsed.data;
   if (monthly_occupancies.length < 2) {
     res.json({ source: 'PYTHON_EXPORTED_WEIGHTS_ON_NODE', recommended_limit: current_limit, delta: 0, reason: 'Insufficient seasonal months; hold contract unchanged.' });
     return;

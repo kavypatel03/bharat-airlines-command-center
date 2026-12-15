@@ -4,10 +4,13 @@ import { Airport } from '../models/Airport.js';
 import { Aircraft } from '../models/Aircraft.js';
 import { LoanApplication } from '../models/Finance.js';
 import { HotelContract } from '../models/HotelAndPartner.js';
+import { logger } from '../config/env.js';
+import { Route } from '../models/Route.js';
 import { computeWearMetrics } from './aviationMath.js';
 import { recordLedgerEntry } from './ledgerEngine.js';
 import { runAutonomousAgentCycle } from './aiOrchestratorEngine.js';
 import { createUnifiedBooking } from './bookingAndPricingEngine.js';
+import { predictCustomerChoice, type CustomerSegment } from './mlInferenceEngine.js';
 import { sseBus } from '../utils/sseBus.js';
 
 const TURNAROUND_SEQUENCE: Array<{ name: TurnaroundStepName; durationMin: number; equipment?: string }> = [
@@ -31,6 +34,146 @@ const SIM_MINUTES_PER_TICK: Record<SimSpeedMode, number> = {
   WEEK_PER_TICK: 10080,
   MONTH_PER_TICK: 43200,
 };
+
+const SEGMENT_LOYALTY: Record<CustomerSegment, number> = {
+  STUDENT: 0.25,
+  FAMILY: 0.48,
+  CORPORATE: 0.72,
+  SENIOR: 0.58,
+  TOURIST: 0.35,
+  MIGRANT_WORKER: 0.4,
+};
+
+async function simulateCustomerChoice(simTime: Date) {
+  const flights = await FlightInstance.find({ status: 'SCHEDULED' }).sort({ scheduledDeparture: 1 }).limit(12);
+  if (flights.length === 0) return;
+
+  const segments: CustomerSegment[] = [
+    'STUDENT',
+    'FAMILY',
+    'CORPORATE',
+    'SENIOR',
+    'TOURIST',
+    'MIGRANT_WORKER',
+  ];
+  const segment = segments[Math.floor(Math.random() * segments.length)];
+  const routeIds = [...new Set(flights.map((flight) => String(flight.routeId)))];
+  const [routes, airports] = await Promise.all([
+    Route.find({ _id: { $in: routeIds } }).lean(),
+    Airport.find().select('iata timezoneOffsetMin').lean(),
+  ]);
+  const routeById = new Map(routes.map((route) => [String(route._id), route]));
+  const airportByIata = new Map(airports.map((airport) => [airport.iata, airport]));
+
+  const candidates = await Promise.all(
+    flights.map(async (flight) => {
+      if (flight.seatsSold.economy + flight.seatsHeld.economy >= flight.seatCapacity.economy) return null;
+      const route = routeById.get(String(flight.routeId));
+      if (!route) return null;
+      const economyBuckets = flight.fareBuckets.filter(
+        (bucket) => bucket.cabin === 'ECONOMY' && bucket.soldSeats < bucket.allocatedSeats
+      );
+      const fare = Math.min(...economyBuckets.map((bucket) => bucket.currentPriceINR));
+      if (!Number.isFinite(fare) || fare <= 0) return null;
+
+      const competitors = route.competitors.filter((competitor) => competitor.fareMinINR > 0);
+      const competitorFare = competitors.length > 0
+        ? Math.min(...competitors.map((competitor) => (competitor.fareMinINR + competitor.fareMaxINR) / 2))
+        : route.demandProfile.avgMarketFareINR;
+      const originOffset = airportByIata.get(flight.originIata)?.timezoneOffsetMin ?? 330;
+      const departureLocalMinutes =
+        (((flight.scheduledDeparture.getUTCHours() * 60 +
+          flight.scheduledDeparture.getUTCMinutes() +
+          originOffset) %
+          1440) +
+          1440) %
+        1440;
+      const departureDifference = competitors.reduce((closest, competitor) => {
+        const [hours, minutes] = competitor.departureTimeLocal.split(':').map(Number);
+        if (!Number.isFinite(hours) || !Number.isFinite(minutes)) return closest;
+        const difference = Math.abs(departureLocalMinutes - (hours * 60 + minutes));
+        return Math.min(closest, Math.min(difference, 1440 - difference));
+      }, 720);
+      const competitorRating =
+        competitors.length > 0
+          ? competitors.reduce((sum, competitor) => sum + competitor.serviceRating, 0) / competitors.length
+          : 4;
+      const prediction = await predictCustomerChoice({
+        segment,
+        bharat_fare_inr: fare,
+        comp_fare_inr: competitorFare,
+        bharat_rating: 4.2,
+        comp_rating: competitorRating,
+        time_diff_min: departureDifference,
+        loyalty_score: SEGMENT_LOYALTY[segment],
+        celebration_perk: 0,
+      });
+      return { flight, prediction };
+    })
+  );
+
+  const ranked = candidates
+    .filter((candidate): candidate is NonNullable<typeof candidate> => candidate !== null)
+    .sort((a, b) => b.prediction.bharat_choice_probability - a.prediction.bharat_choice_probability);
+  const strongestChoiceProbability = ranked[0]?.prediction.bharat_choice_probability ?? 0;
+  if (ranked.length === 0 || Math.random() >= strongestChoiceProbability) return;
+
+  const totalWeight = ranked.reduce((sum, candidate) => sum + candidate.prediction.bharat_choice_probability, 0);
+  let choiceWeight = Math.random() * totalWeight;
+  let preferred = ranked[0];
+  for (const candidate of ranked) {
+    choiceWeight -= candidate.prediction.bharat_choice_probability;
+    if (choiceWeight <= 0) {
+      preferred = candidate;
+      break;
+    }
+  }
+
+  const columns = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const occupied = new Set(preferred.flight.occupiedSeatNumbers);
+  let seatNumber = '';
+  for (let index = 0; index < preferred.flight.seatCapacity.economy; index += 1) {
+    const candidateSeat = `${Math.floor(index / columns.length) + 1}${columns[index % columns.length]}`;
+    if (!occupied.has(candidateSeat)) {
+      seatNumber = candidateSeat;
+      break;
+    }
+  }
+  if (!seatNumber) return;
+
+  try {
+    await createUnifiedBooking({
+      flightInstanceId: String(preferred.flight._id),
+      cabin: 'ECONOMY',
+      passengers: [
+        {
+          fullName: `Sim Traveller (${segment})`,
+          dateOfBirth: '1994-05-14',
+          passportNumberDemo: `SIM${Math.floor(100000 + Math.random() * 899999)}`,
+          passportDob: '1994-05-14',
+          seatNumber,
+          mealPreference: 'VEG_INDIAN',
+        },
+      ],
+      partnerOffersConsent: false,
+      birthdaySurpriseConsent: false,
+      source: 'SIMULATED_ML',
+      customerSegment: segment,
+      autoPayDemo: true,
+    });
+  } catch (error) {
+    logger.warn(
+      { error, flightNumber: preferred.flight.flightNumber, segment },
+      'Simulated passenger booking failed; continuing simulation tick'
+    );
+    return;
+  }
+
+  sseBus.emit('agent.activity', {
+    simDate: simTime,
+    message: `Simulated ${segment.toLowerCase().replace(/_/g, ' ')} selected ${preferred.flight.flightNumber} with ${(preferred.prediction.bharat_choice_probability * 100).toFixed(0)}% modelled choice probability (${preferred.prediction.source}; simulated inputs).`,
+  });
+}
 
 let intervalHandle: NodeJS.Timeout | null = null;
 let tickBusy = false;
@@ -147,38 +290,7 @@ export async function advanceSimulationStep(overrideMinutes?: number) {
       simState.lastDailyTickDate = newDateStr;
       await runAutonomousAgentCycle(nextTime, 'DAILY');
 
-      // Generate 1-2 ML-simulated customer bookings on upcoming flights so demand moves realistically
-      const openFlights = await FlightInstance.find({ status: 'SCHEDULED' }).limit(4);
-      if (openFlights.length > 0) {
-        const pick = openFlights[Math.floor(Math.random() * openFlights.length)];
-        const segs = ['STUDENT', 'FAMILY', 'CORPORATE', 'SENIOR', 'TOURIST', 'MIGRANT_WORKER'] as const;
-        const seg = segs[Math.floor(Math.random() * segs.length)];
-        const row = 12 + Math.floor(Math.random() * 14);
-        const seat = `${row}${['A', 'B', 'C', 'D', 'E', 'F'][Math.floor(Math.random() * 6)]}`;
-        try {
-          await createUnifiedBooking({
-            flightInstanceId: String(pick._id),
-            cabin: seg === 'CORPORATE' ? 'BUSINESS' : 'ECONOMY',
-            passengers: [
-              {
-                fullName: `Sim Traveller (${seg})`,
-                dateOfBirth: '1994-05-14',
-                passportNumberDemo: `SIM${Math.floor(100000 + Math.random() * 899999)}`,
-                passportDob: '1994-05-14',
-                seatNumber: seat,
-                mealPreference: 'VEG_INDIAN',
-              },
-            ],
-            partnerOffersConsent: true,
-            birthdaySurpriseConsent: true,
-            source: 'SIMULATED_ML',
-            customerSegment: seg,
-            autoPayDemo: true,
-          });
-        } catch {
-          // Skip if seat collision or compliance guard
-        }
-      }
+      await simulateCustomerChoice(nextTime);
     } else if (simState.tickCount % 6 === 0) {
       await runAutonomousAgentCycle(nextTime, 'PULSE');
     }

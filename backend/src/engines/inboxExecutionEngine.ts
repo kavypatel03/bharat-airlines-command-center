@@ -11,6 +11,8 @@ import { evaluateLoanWithAiBank } from './aiOrchestratorEngine.js';
 import { AIRCRAFT_CATALOG } from './aviationMath.js';
 import { recordLedgerEntry } from './ledgerEngine.js';
 import { sseBus } from '../utils/sseBus.js';
+import { runLegalComplianceGatekeeper } from './legalEngine.js';
+import { createAircraftDeploymentPlans, executeAircraftDeploymentPlan } from './fleetDeploymentEngine.js';
 
 export interface InboxExecutionResult {
   executionSummary: string;
@@ -86,6 +88,84 @@ export async function executeApprovedInboxDecision(params: {
   const isRouteLaunch =
     item.actionType === 'BOARDROOM_ROUTE_LAUNCH' ||
     item.actionType === 'ROUTE_BANK_ALIGN';
+  const isFareReview = item.actionType === 'FARE_REVIEW';
+
+  if (item.actionType === 'AIRCRAFT_DEPLOYMENT_PLAN') {
+    const result = await executeAircraftDeploymentPlan(item, decision);
+    if (!result.success) {
+      return {
+        executionSummary: result.summary,
+        actionSucceeded: false,
+        preconditionFailed: true,
+        statusCode: result.statusCode ?? 409,
+      };
+    }
+    await logAgentExecution(['agent-route', 'agent-hr', 'agent-roster'], 'MD approved aircraft deployment plan', result.summary);
+    sseBus.emit('agent.activity', { message: result.summary });
+    return { executionSummary: result.summary, actionSucceeded: true };
+  }
+
+  if (isFareReview) {
+    const flightId = String(payload.flightId ?? '');
+    const bucketCode = String(payload.bucketCode ?? '');
+    const currentPriceINR = Number(payload.currentPriceINR);
+    if (decision === 'CHANGED' && modifiedAmountINR === undefined) {
+      return {
+        executionSummary: 'Enter the fare you want to set before submitting a changed fare review.',
+        actionSucceeded: false,
+        preconditionFailed: true,
+        statusCode: 400,
+      };
+    }
+    const proposedPriceINR = Math.round(
+      decision === 'CHANGED' ? Number(modifiedAmountINR) : Number(payload.proposedPriceINR)
+    );
+    const flight = flightId ? await FlightInstance.findById(flightId) : null;
+    if (!flight || !Number.isFinite(proposedPriceINR) || proposedPriceINR <= 0) {
+      return {
+        executionSummary: 'Fare review is invalid or its flight no longer exists; no fare was changed.',
+        actionSucceeded: false,
+        preconditionFailed: true,
+        statusCode: 400,
+      };
+    }
+
+    const bucket = flight.fareBuckets.find((fareBucket) => fareBucket.code === bucketCode);
+    if (!bucket || bucket.currentPriceINR !== currentPriceINR) {
+      return {
+        executionSummary: `Fare review for ${flight.flightNumber} is stale; current fare has changed and requires a fresh review.`,
+        actionSucceeded: false,
+        preconditionFailed: true,
+        statusCode: 409,
+      };
+    }
+
+    const legalCheck = await runLegalComplianceGatekeeper({
+      entityType: 'FARE',
+      entitySummary: `MD-approved fare review ${flight.flightNumber} ${bucketCode}`,
+      data: {
+        basePriceINR: proposedPriceINR,
+        taxesAndFeesINR: 0,
+        shownFinalPriceINR: proposedPriceINR,
+        hiddenFeesINR: 0,
+      },
+    });
+    if (!legalCheck.passed) {
+      return {
+        executionSummary: `Compliance blocked the fare change: ${legalCheck.blockedReasons.join('; ')}`,
+        actionSucceeded: false,
+        preconditionFailed: true,
+        statusCode: 400,
+      };
+    }
+
+    bucket.currentPriceINR = proposedPriceINR;
+    await flight.save();
+    const summary = `MD approved ${flight.flightNumber} ${bucketCode} fare change from ₹${currentPriceINR} to ₹${proposedPriceINR}. No revenue is recorded until a ticket is sold.`;
+    await logAgentExecution(['agent-pricing'], `MD approved fare review ${flight.flightNumber}`, summary);
+    sseBus.emit('agent.activity', { message: summary });
+    return { executionSummary: summary, actionSucceeded: true };
+  }
 
   // 1. Promoter Seed Equity Injection
   if (isSeedCapital) {
@@ -255,7 +335,11 @@ export async function executeApprovedInboxDecision(params: {
       referenceId: String(ac._id),
     });
 
-    const summary = `Leased & inducted ${registration} (${spec.modelCode}, ${totalSeats} seats) at ${hubIata} for ₹${(upfrontINR / 1e7).toFixed(2)} Cr upfront.`;
+    const deploymentPlans = await createAircraftDeploymentPlans([ac], hubIata, simState?.simTime ?? new Date());
+    const selectedRoute = deploymentPlans[0]?.selectedRoute;
+    const summary = selectedRoute
+      ? `Leased & inducted ${registration} (${spec.modelCode}, ${totalSeats} seats) at ${hubIata} for ₹${(upfrontINR / 1e7).toFixed(2)} Cr upfront. ML prepared ${selectedRoute.routeCode} and a ${selectedRoute.weeklyRoundTrips}-round-trip weekly crew plan for MD review.`
+      : `Leased & inducted ${registration} (${spec.modelCode}, ${totalSeats} seats) at ${hubIata} for ₹${(upfrontINR / 1e7).toFixed(2)} Cr upfront. ${deploymentPlans[0]?.reason ?? 'No feasible route was found.'}`;
     await logAgentExecution(['agent-fleet', 'csuite-cco', 'csuite-cso'], `Inducted ${registration}`, summary, upfrontINR);
     sseBus.emit('agent.activity', { message: summary });
     return { executionSummary: summary, actionSucceeded: true, recordedMonetaryLedger: true };
@@ -451,82 +535,18 @@ export async function executeApprovedInboxDecision(params: {
     return { executionSummary: summary, actionSucceeded: true };
   }
 
-  // 8. Routine Check / Maintenance Clearance
+  // 8. Repair authorization does not constitute a maintenance release.
   if (item.actionType === 'MAINTENANCE_ESCALATION') {
     const reg = String(payload.registration ?? '');
     const ac = reg ? await Aircraft.findOne({ registration: reg }) : await Aircraft.findOne({ status: 'GROUNDED_FAULT' });
     if (ac) {
-      const checkCost = Math.round(modifiedAmountINR ?? (item.amountINR || 450000));
-      if (currentCash >= checkCost) {
-        ac.status = 'ACTIVE';
-        ac.maintenance.hoursSinceWeeklyCheck = 0;
-        ac.maintenance.openDefects.forEach((d) => {
-          d.resolved = true;
-        });
-        await ac.save();
-        await recordLedgerEntry({
-          actorType: 'MD',
-          actorName: 'Managing Director & CEO',
-          section: 'FLEET',
-          subSection: 'OPERATING_EXPENSES',
-          expenseCategory: 'MAINTENANCE',
-          direction: 'OUTFLOW',
-          amountINR: checkCost,
-          vendorOrCounterparty: 'GMR Aero Technic MRO',
-          reason: `Completed MRO defect clearance & check on ${ac.registration}`,
-          mdDecision: decision,
-          resultSummary: `${ac.registration} cleared CAR-145 inspection and returned to ACTIVE line service.`,
-        });
-        const summary = `Cleared CAR-145 maintenance on ${ac.registration} (₹${(checkCost / 1e5).toFixed(1)} L); tail is ACTIVE.`;
-        await logAgentExecution(['agent-maint', 'csuite-cso'], `Cleared MRO ${ac.registration}`, summary, checkCost);
-        return { executionSummary: summary, actionSucceeded: true, recordedMonetaryLedger: true };
-      }
+      const summary = `MRO repair authorization recorded for ${ac.registration}. Aircraft remains ${ac.status}; a qualified engineer must complete the repair and sign off the aircraft before it can return to service.`;
+      await logAgentExecution(['agent-maint', 'csuite-cso'], `Repair authorized for ${ac.registration}`, summary);
+      return { executionSummary: summary, actionSucceeded: true };
     }
   }
 
-  // Generic monetary or informational directive execution
-  const directiveAmount = Math.round(modifiedAmountINR ?? (item.amountINR || 0));
-  const isRevenueDirective =
-    directiveAmount > 0 &&
-    (/\b(sell|sale|lease\s*out|revenue|rebate|recover|commission|ancillary|saving|profit|yield)\b/i.test(
-      `${item.title} ${item.summary}`
-    ) ||
-      item.expectedCaseINR > 0);
-  const isSpendDirective =
-    directiveAmount > 0 &&
-    !isRevenueDirective &&
-    /\b(spend|cost|campaign|audit|upgrade|purchase|pay|fee|training)\b/i.test(`${item.title} ${item.summary}`);
-
-  if (isRevenueDirective || isSpendDirective) {
-    if (isSpendDirective && currentCash < directiveAmount) {
-      return {
-        executionSummary: `Cannot execute "${item.title}": Cash ₹${(currentCash / 1e7).toFixed(2)} Cr is below required ₹${(directiveAmount / 1e7).toFixed(2)} Cr.`,
-        actionSucceeded: false,
-        preconditionFailed: true,
-        statusCode: 400,
-      };
-    }
-    const dir = isRevenueDirective ? 'INFLOW' : 'OUTFLOW';
-    await recordLedgerEntry({
-      actorType: 'MD',
-      actorName: 'Managing Director & CEO',
-      section: item.moduleSection === 'ROUTES' ? 'ROUTES' : item.moduleSection === 'FLEET' ? 'FLEET' : 'FINANCE',
-      subSection: item.moduleSection === 'ROUTES' ? 'ROUTE_SCHEDULE' : item.moduleSection === 'FLEET' ? 'FLEET_DECISION' : 'AUDIT_NOTES',
-      direction: dir,
-      amountINR: directiveAmount,
-      vendorOrCounterparty: item.raisedByAgentName,
-      reason: `Executed AI Directive [${decision}]: ${item.title}`,
-      mdDecision: decision,
-      resultSummary: `${dir === 'INFLOW' ? 'Credited' : 'Debited'} ₹${(directiveAmount / 1e7).toFixed(2)} Cr via AI Directive (${item.inboxCode}).`,
-    });
-    const execSummary = `Executed "${item.title}" (${dir === 'INFLOW' ? '+' : '-'}₹${(directiveAmount / 1e7).toFixed(2)} Cr) and updated treasury & P&L.`;
-    if (item.raisedByAgentId) {
-      await logAgentExecution([item.raisedByAgentId], `Executed ${item.actionType}`, execSummary, directiveAmount);
-    }
-    sseBus.emit('agent.activity', { message: execSummary });
-    return { executionSummary: execSummary, actionSucceeded: true, recordedMonetaryLedger: true };
-  }
-
+  // Unknown directives are recorded as decisions only; they never create money movement.
   const genericSummary = `Directive "${item.title}" acknowledged (${decision}) and assigned to ${item.raisedByAgentName}.`;
   if (item.raisedByAgentId) {
     await logAgentExecution([item.raisedByAgentId], `MD ${decision} Directive`, genericSummary, 0);

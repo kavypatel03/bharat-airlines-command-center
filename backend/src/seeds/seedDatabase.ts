@@ -23,8 +23,27 @@ import { logger } from '../config/env.js';
 export type SimulationSeedMode = 'SCRATCH' | 'BENCHMARK';
 
 export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMode = 'SCRATCH') {
-  const existingState = await SimulationState.findOne({ key: 'GLOBAL_SIM' });
+  const [existingState, latestLedgerEntry] = await Promise.all([
+    SimulationState.findOne({ key: 'GLOBAL_SIM' }),
+    AuditLedger.findOne().sort({ entryNumber: -1 }).select('entryNumber').lean(),
+  ]);
   if (existingState && !force) {
+    await Promise.all(
+      AGENT_SEED_ROSTER.map((agent) =>
+        AiAgentProfile.updateOne(
+          { agentId: agent.agentId },
+          {
+            $setOnInsert: {
+              ...agent,
+              status: 'ACTIVE',
+              lastActivitySummary: 'Monitoring airline KPIs.',
+              activityLog: [],
+            },
+          },
+          { upsert: true }
+        )
+      )
+    );
     return { seeded: false, message: 'Database already initialized' };
   }
 
@@ -59,7 +78,18 @@ export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMod
     ]);
   }
 
-  const baseSimTime = new Date('2026-12-14T06:00:00.000Z');
+  const baseSimTime = new Date();
+  const baseSimDate = baseSimTime.toISOString().slice(0, 10);
+  const baseSimMonth = baseSimDate.slice(0, 7);
+  const futureTravelDate = new Date(baseSimTime.getTime() + 2 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  const previousInvoiceMonth = new Date(Date.UTC(baseSimTime.getUTCFullYear(), baseSimTime.getUTCMonth() - 1, 1))
+    .toISOString()
+    .slice(0, 7);
+  const wearHistoryStart = new Date(Date.UTC(baseSimTime.getUTCFullYear(), baseSimTime.getUTCMonth() - 6, 1))
+    .toISOString()
+    .slice(0, 10);
 
   await SimulationState.create({
     key: 'GLOBAL_SIM',
@@ -67,15 +97,20 @@ export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMod
     speedMode: 'REALTIME',
     tickCount: 1,
     startingCapitalINR: isScratch ? 0 : 25000000000,
+    companyFoundedAt: existingState?.companyFoundedAt ?? baseSimTime,
+    mdMonthlySalaryINR: existingState?.mdMonthlySalaryINR ?? 0,
+    lastPayrollMonth: baseSimMonth,
+    ledgerStartEntryNumber: latestLedgerEntry?.entryNumber ?? existingState?.ledgerStartEntryNumber ?? 0,
     cashBalanceINR: isScratch ? 0 : 18450000000,
     totalRevenueINR: isScratch ? 0 : 482000000,
     totalExpenseINR: isScratch ? 0 : 391000000,
     minimumCashWarningINR: isScratch ? 0 : 1500000000,
     activeHubs: isScratch ? [] : ['DEL', 'BOM', 'BLR'],
     hubChangesThisYear: 0,
-    lastHubChangeYear: 2026,
-    lastDailyTickDate: '2026-12-14',
-    lastMonthlyTickMonth: '2026-12',
+    lastHubChangeYear: baseSimTime.getUTCFullYear(),
+    lastDailyTickDate: baseSimDate,
+    lastMonthlyTickMonth: baseSimMonth,
+    autopilotEnabled: isScratch,
   });
 
   // 1. FX Rates
@@ -476,8 +511,8 @@ export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMod
       ageYears: item.age,
       retirementAgeYears: 20,
       wearHistory: [
-        { simDate: '2026-06-01', hours: Math.max(0, item.hours - 1200), cycles: Math.max(0, item.cycles - 400), fuelBurnLitersPerHr: spec.baseFuelBurnLitersPerHr, maintCostPerHrINR: spec.baseMaintCostPerHrINR, valuationINR: Math.round(wear.currentValuationINR * 1.05) },
-        { simDate: '2026-12-14', hours: item.hours, cycles: item.cycles, fuelBurnLitersPerHr: wear.currentFuelBurnLitersPerHr, maintCostPerHrINR: wear.currentMaintCostPerHrINR, valuationINR: wear.currentValuationINR },
+        { simDate: wearHistoryStart, hours: Math.max(0, item.hours - 1200), cycles: Math.max(0, item.cycles - 400), fuelBurnLitersPerHr: spec.baseFuelBurnLitersPerHr, maintCostPerHrINR: spec.baseMaintCostPerHrINR, valuationINR: Math.round(wear.currentValuationINR * 1.05) },
+        { simDate: baseSimDate, hours: item.hours, cycles: item.cycles, fuelBurnLitersPerHr: wear.currentFuelBurnLitersPerHr, maintCostPerHrINR: wear.currentMaintCostPerHrINR, valuationINR: wear.currentValuationINR },
       ],
     });
     createdFleet.push(ac);
@@ -983,9 +1018,9 @@ export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMod
   ]);
 
   await SharedBusBatch.insertMany([
-    { originCity: 'Rajkot', hubIata: 'AMD', travelDate: '2026-12-14', bookedPassengers: 11, minThreshold: 10, maxCapacity: 15, pricePerSeatINR: 550, privateTaxiPriceINR: 2850, status: 'CONFIRMED_BUS' },
-    { originCity: 'Bhavnagar', hubIata: 'AMD', travelDate: '2026-12-14', bookedPassengers: 7, minThreshold: 10, maxCapacity: 15, pricePerSeatINR: 520, privateTaxiPriceINR: 2700, status: 'FILLING' },
-    { originCity: 'Surat', hubIata: 'BOM', travelDate: '2026-12-14', bookedPassengers: 12, minThreshold: 10, maxCapacity: 15, pricePerSeatINR: 650, privateTaxiPriceINR: 3400, status: 'CONFIRMED_BUS' },
+    { originCity: 'Rajkot', hubIata: 'AMD', travelDate: baseSimDate, bookedPassengers: 11, minThreshold: 10, maxCapacity: 15, pricePerSeatINR: 550, privateTaxiPriceINR: 2850, status: 'CONFIRMED_BUS' },
+    { originCity: 'Bhavnagar', hubIata: 'AMD', travelDate: baseSimDate, bookedPassengers: 7, minThreshold: 10, maxCapacity: 15, pricePerSeatINR: 520, privateTaxiPriceINR: 2700, status: 'FILLING' },
+    { originCity: 'Surat', hubIata: 'BOM', travelDate: baseSimDate, bookedPassengers: 12, minThreshold: 10, maxCapacity: 15, pricePerSeatINR: 650, privateTaxiPriceINR: 3400, status: 'CONFIRMED_BUS' },
   ]);
 
   // 8. Partner Channels & Corporate Account
@@ -1021,7 +1056,7 @@ export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMod
         employeeEmail: 'aditi.k@sahyadri.in',
         employeeName: 'Aditi Kulkarni',
         routeCode: 'DEL-LHR',
-        travelDate: '2026-12-16',
+        travelDate: futureTravelDate,
         cabin: 'PREMIUM_ECONOMY',
         estimatedTotalINR: 76500,
         hotelCity: 'London',
@@ -1033,7 +1068,7 @@ export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMod
       },
     ],
     monthlyInvoices: [
-      { invoiceNo: 'INV-CORP-2026-11', billingMonth: '2026-11', subtotalINR: 1850000, gstINR: 148000, totalINR: 1998000, bookingsCount: 38, generatedAt: new Date('2026-12-01') },
+      { invoiceNo: `INV-CORP-${previousInvoiceMonth}`, billingMonth: previousInvoiceMonth, subtotalINR: 1850000, gstINR: 148000, totalINR: 1998000, bookingsCount: 38, generatedAt: new Date(`${previousInvoiceMonth}-01T00:00:00.000Z`) },
     ],
   });
 
@@ -1240,8 +1275,8 @@ export async function seedDatabaseIfEmpty(force = false, mode: SimulationSeedMod
       role: 'CUSTOMER',
       phone: '+91 98250 11223',
       preferredLanguage: 'en',
-      dateOfBirth: '1995-12-14', // Matches base simulation date Dec 14 for instant demo birthday celebration!
-      anniversaryDate: '2022-12-14',
+      dateOfBirth: `1995${baseSimDate.slice(4)}`,
+      anniversaryDate: `2022${baseSimDate.slice(4)}`,
       passportNumberDemo: 'Z4928172 (DEMO)',
       passportDob: '1995-12-14',
       homeCity: 'Rajkot',

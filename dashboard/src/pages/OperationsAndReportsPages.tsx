@@ -1,20 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Radio, CloudFog, Utensils, ShieldAlert, Bot, Camera, History } from 'lucide-react';
 import { apiGet, apiPost, formatINR } from '../api/client.js';
+import { FlightCountdown, useSimulatedNow, type SimClock, type TrackedFlight } from '../components/FlightTracking.js';
 
 interface ControlRoomData {
-  flights: Array<{
-    _id: string;
-    flightNumber: string;
-    routeCode: string;
-    aircraftRegistration: string;
-    aircraftModel: string;
-    status: string;
-    delayMinutes: number;
-    delayReason?: string;
+  flights: Array<TrackedFlight & {
     turnaround: { gate: string; totalMinutesElapsed: number; targetTurnaroundMin: number; steps: Array<{ name: string; status: string }> };
     catering: { catererName: string; qualityTier: string; mealsOrdered: number; celebrationCakesLoaded: number };
   }>;
+  simClock: SimClock;
   airports: Array<{
     iata: string;
     city: string;
@@ -26,9 +20,34 @@ interface ControlRoomData {
   caterers: Array<{ name: string; hubIata: string; qualityTier: string; costPerMealINR: number; foodSafetyRating: number; passengerFeedbackScore: number }>;
 }
 
-export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' | 'REPORTS'; onRefreshGlobal: () => void }> = ({
+interface MlModelMetrics {
+  source: string;
+  models: {
+    customer_choice?: {
+      logistic_regression_accuracy?: number;
+      samples_trained?: number;
+      provenance?: string;
+    };
+    route_hub_scorer?: {
+      xgboost_mae_lf_pct?: number;
+      samples_trained?: number;
+    };
+    dynamic_pricing?: {
+      ridge_mae_multiplier?: number;
+    };
+  };
+}
+
+export const OperationsAndReportsPages: React.FC<{
+  activeSection: 'OPERATIONS' | 'REPORTS';
+  onRefreshGlobal: () => void;
+  flights: TrackedFlight[];
+  simClock?: SimClock;
+}> = ({
   activeSection,
   onRefreshGlobal,
+  flights: trackedFlights,
+  simClock,
 }) => {
   const [ops, setOps] = useState<ControlRoomData | null>(null);
   const [agents, setAgents] = useState<
@@ -54,8 +73,10 @@ export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' |
   const [snapshots, setSnapshots] = useState<Array<{ name: string; simTime: string; cashBalanceINR: number; fleetCount: number; activeHubs: string[]; loadFactorPct: number }>>([]);
   const [snapName, setSnapName] = useState('Baseline 3-Hub Strategy');
   const [limits, setLimits] = useState<Record<string, number>>({});
+  const [mlMetrics, setMlMetrics] = useState<MlModelMetrics | null>(null);
   const [eventFlightId, setEventFlightId] = useState('');
   const [eventType, setEventType] = useState('GO_AROUND');
+  const simNow = useSimulatedNow(simClock ?? ops?.simClock);
 
   const loadOps = async () => {
     const d = await apiGet<ControlRoomData>('/operations/control-room');
@@ -64,16 +85,18 @@ export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' |
   };
 
   const loadReports = async () => {
-    const [ag, led, sn, st] = await Promise.all([
+    const [ag, led, sn, st, ml] = await Promise.all([
       apiGet<{ agents: typeof agents }>('/agents'),
       apiGet<{ entries: typeof ledger }>('/sim/ledger'),
       apiGet<{ snapshots: typeof snapshots }>('/sim/snapshots'),
       apiGet<{ agentSpendingLimits: Record<string, number> }>('/sim/settings'),
+      apiGet<MlModelMetrics>('/ml/metrics'),
     ]);
     setAgents(ag.agents);
     setLedger(led.entries);
     setSnapshots(sn.snapshots);
     setLimits(st.agentSpendingLimits ?? {});
+    setMlMetrics(ml);
   };
 
   useEffect(() => {
@@ -108,7 +131,7 @@ export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' |
       }>('/agents/run-cycle', {});
       setAgents(res.agents);
       setCycleMessage(
-        `All ${res.report.updatedCount} AI officers executed live ground checks (${res.report.autonomousActionsExecuted} autonomous transactions). ${res.report.highlights[0] ?? ''}`
+        `${res.report.updatedCount} AI officers reviewed simulator telemetry. No fares, cash balances, or airworthiness records were changed automatically. ${res.report.highlights[0] ?? ''}`
       );
       await loadReports();
       onRefreshGlobal();
@@ -118,12 +141,13 @@ export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' |
   };
 
   if (activeSection === 'OPERATIONS' && ops) {
+    const displayedFlights = trackedFlights.length > 0 ? trackedFlights : ops.flights;
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="font-heading text-3xl font-bold">Operations Control Room, Turnaround &amp; Safety</h1>
-            <p className="text-xs opacity-75">Safety always beats profit. Live gate turnaround clocks, GSE pools, weather delays, rare events &amp; catering.</p>
+            <p className="text-xs opacity-75">Safety always beats profit. Simulated flight countdowns, gate turnaround clocks, weather delays, rare events &amp; catering.</p>
           </div>
           <button onClick={syncOpenWeather} className="bh-btn-outline px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5">
             <CloudFog className="w-4 h-4 text-[#C9A24B]" /> Sync Live Open-Meteo Weather
@@ -134,7 +158,7 @@ export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' |
           <div className="font-bold text-sm flex items-center gap-2"><Radio className="w-4 h-4 text-[#C9A24B]" /> Rare Operational &amp; Weather Event Simulator</div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <select value={eventFlightId} onChange={(e) => setEventFlightId(e.target.value)} className="p-2.5 rounded-xl border border-[#C9A24B]/40 bg-transparent">
-              {ops.flights.slice(0, 15).map((f) => (
+              {displayedFlights.slice(0, 15).map((f) => (
                 <option key={f._id} value={f._id} className="text-black">{f.flightNumber} ({f.routeCode} · {f.aircraftRegistration})</option>
               ))}
             </select>
@@ -151,12 +175,13 @@ export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' |
           <div className="bh-card p-5 space-y-3 text-xs">
             <h2 className="font-heading text-xl font-bold">Live Flights &amp; 10-Step Gate Turnaround Clock</h2>
             <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-              {ops.flights.slice(0, 12).map((f) => (
+              {displayedFlights.slice(0, 12).map((f) => (
                 <div key={f._id} className="p-3 rounded-xl border border-[#C9A24B]/30 space-y-1">
                   <div className="flex justify-between font-bold">
                     <span>{f.flightNumber} ({f.routeCode}) · {f.aircraftRegistration}</span>
                     <span className={f.status === 'DELAYED' ? 'text-[#8F2438]' : 'text-[#2D6A4F]'}>{f.status} {f.delayMinutes > 0 ? `+${f.delayMinutes}m` : ''}</span>
                   </div>
+                  <FlightCountdown flight={f} simNow={simNow} />
                   {f.delayReason && <div className="text-[#8F2438] dark:text-[#EB6E82]">{f.delayReason}</div>}
                   <div className="opacity-75">Gate {f.turnaround?.gate} · Turnaround {f.turnaround?.totalMinutesElapsed ?? 0}/{f.turnaround?.targetTurnaroundMin ?? 65}m · Catering: {f.catering?.catererName} ({f.catering?.mealsOrdered} meals, 🎂 {f.catering?.celebrationCakesLoaded})</div>
                 </div>
@@ -233,7 +258,7 @@ export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' |
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-heading text-xl font-bold flex items-center gap-2"><Bot className="w-5 h-5 text-[#C9A24B]" /> All 26 Autonomous AI Agents &amp; C-Suite Officers</h2>
-            <p className="text-xs opacity-75">Background agents execute ground checks automatically every ~30s in Realtime mode and daily on sim rollovers.</p>
+            <p className="text-xs opacity-75">Agents review live simulator state on scheduled pulses. Advice is logged; MD approval and qualified engineering sign-off remain required for consequential actions.</p>
           </div>
           <button
             onClick={() => void runAgentsNow()}
@@ -241,7 +266,7 @@ export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' |
             className="bh-btn-primary px-4 py-2 text-xs font-semibold inline-flex items-center gap-1.5"
           >
             <Bot className="w-3.5 h-3.5 text-[#C9A24B]" />
-            {cycleBusy ? 'Running All 26 Agents...' : 'Run All 26 Agents Ground Cycle Now'}
+            {cycleBusy ? 'Reviewing live telemetry...' : 'Run AI review cycle'}
           </button>
         </div>
 
@@ -250,6 +275,43 @@ export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' |
             {cycleMessage}
           </div>
         )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          <div className="rounded-xl border border-[#C9A24B]/35 bg-black/[0.02] dark:bg-white/[0.03] p-3">
+            <div className="text-[10px] uppercase tracking-wider opacity-65">Model data</div>
+            <div className="mt-1 font-semibold">Simulated benchmark</div>
+            <div className="mt-1 text-[10px] opacity-70">{mlMetrics?.source.replace(/_/g, ' ') ?? 'Metrics unavailable'}</div>
+          </div>
+          <div className="rounded-xl border border-[#C9A24B]/35 bg-black/[0.02] dark:bg-white/[0.03] p-3">
+            <div className="text-[10px] uppercase tracking-wider opacity-65">Customer choice</div>
+            <div className="mt-1 font-semibold">
+              {mlMetrics?.models.customer_choice?.logistic_regression_accuracy !== undefined
+                ? `${(mlMetrics.models.customer_choice.logistic_regression_accuracy * 100).toFixed(1)}% benchmark accuracy`
+                : 'Not available'}
+            </div>
+            <div className="mt-1 text-[10px] opacity-70">
+              {mlMetrics?.models.customer_choice?.samples_trained?.toLocaleString() ?? '—'} synthetic training rows
+            </div>
+          </div>
+          <div className="rounded-xl border border-[#C9A24B]/35 bg-black/[0.02] dark:bg-white/[0.03] p-3">
+            <div className="text-[10px] uppercase tracking-wider opacity-65">Route / hub model</div>
+            <div className="mt-1 font-semibold">
+              {mlMetrics?.models.route_hub_scorer?.xgboost_mae_lf_pct !== undefined
+                ? `${mlMetrics.models.route_hub_scorer.xgboost_mae_lf_pct.toFixed(2)} pt. benchmark MAE`
+                : 'Not available'}
+            </div>
+            <div className="mt-1 text-[10px] opacity-70">Synthetic load-factor estimate, not live demand</div>
+          </div>
+          <div className="rounded-xl border border-[#C9A24B]/35 bg-black/[0.02] dark:bg-white/[0.03] p-3">
+            <div className="text-[10px] uppercase tracking-wider opacity-65">Pricing model</div>
+            <div className="mt-1 font-semibold">
+              {mlMetrics?.models.dynamic_pricing?.ridge_mae_multiplier !== undefined
+                ? `${mlMetrics.models.dynamic_pricing.ridge_mae_multiplier.toFixed(3)} multiplier MAE`
+                : 'Not available'}
+            </div>
+            <div className="mt-1 text-[10px] opacity-70">A model benchmark is not a market-price feed</div>
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
           {agents.map((ag) => {
@@ -270,7 +332,7 @@ export const OperationsAndReportsPages: React.FC<{ activeSection: 'OPERATIONS' |
                   <div className="pt-1.5 border-t border-[#C9A24B]/20 text-[10px] opacity-75 flex items-center justify-between gap-2">
                     <span className="font-semibold truncate">{latestLog.action}</span>
                     <span className="shrink-0">
-                      {latestLog.autonomousExecuted ? 'AUTO' : 'MD'} · {new Date(latestLog.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {latestLog.autonomousExecuted ? 'AUTO' : 'REVIEW'} · {new Date(latestLog.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </span>
                   </div>
                 )}

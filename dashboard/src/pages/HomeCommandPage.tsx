@@ -22,6 +22,7 @@ import {
 import { LiveWorldMap } from '../components/LiveWorldMap.js';
 import { ProvenanceBadge, TermTooltip, type DrilldownPayload } from '../components/AviationUi.js';
 import { apiPost, formatINR } from '../api/client.js';
+import { FlightCountdown, useSimulatedNow, type AirportTrackingItem, type RouteTrackingItem, type TrackedFlight } from '../components/FlightTracking.js';
 
 interface OverviewProps {
   overview: {
@@ -31,6 +32,7 @@ interface OverviewProps {
       activeHubs: string[];
       cashBalanceINR: number;
       minimumCashWarningINR: number;
+      autopilotEnabled: boolean;
     };
     kpis: {
       cashBalanceINR: number;
@@ -64,6 +66,8 @@ interface OverviewProps {
       whatNotToDo: string;
       risks: string[];
       ifWaitConsequence: string;
+      actionType?: string;
+      actionPayload?: { proposedPriceINR?: number };
     }>;
     recentWebBookings: Array<{
       pnr: string;
@@ -77,7 +81,7 @@ interface OverviewProps {
       createdAt: string;
     }>;
   } | null;
-  networkData: { airports: never[]; routes: never[]; flights: never[] };
+  networkData: { airports: AirportTrackingItem[]; routes: RouteTrackingItem[]; flights: TrackedFlight[] };
   simpleMode: boolean;
   darkMode?: boolean;
   onDrilldown: (payload: DrilldownPayload) => void;
@@ -98,8 +102,10 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
 }) => {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [noteInputs, setNoteInputs] = useState<Record<string, string>>({});
+  const [modifiedFareInputs, setModifiedFareInputs] = useState<Record<string, string>>({});
   const [startupBusy, setStartupBusy] = useState(false);
   const [inboxFeedback, setInboxFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const simNow = useSimulatedNow(overview?.simState);
 
   if (!overview) return <div className="p-8 text-sm opacity-75">Loading Command Center telemetry...</div>;
 
@@ -107,8 +113,20 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
   const staffCount = kpis.staffCount ?? 0;
   const activeRoutesCount = kpis.activeRoutesCount ?? 0;
   const showLaunchpad = kpis.cashBalanceINR === 0 || kpis.fleetCount === 0 || staffCount === 0 || kpis.totalScheduledFlights === 0;
+  const flightBoard = networkData.flights
+    .filter((flight) => ['SCHEDULED', 'BOARDING', 'DELAYED', 'DEPARTED', 'IN_AIR', 'DIVERTED'].includes(flight.status))
+    .sort((a, b) => {
+      const aTime = new Date(['DEPARTED', 'IN_AIR', 'DIVERTED'].includes(a.status) ? a.estimatedArrival : a.estimatedDeparture).getTime();
+      const bTime = new Date(['DEPARTED', 'IN_AIR', 'DIVERTED'].includes(b.status) ? b.estimatedArrival : b.estimatedDeparture).getTime();
+      return aTime - bTime;
+    })
+    .slice(0, 8);
 
-  const handleInboxAction = async (id: string, decision: 'APPROVED' | 'CHANGED' | 'REJECTED' | 'IGNORED') => {
+  const handleInboxAction = async (
+    id: string,
+    decision: 'APPROVED' | 'CHANGED' | 'REJECTED' | 'IGNORED',
+    modifiedAmountINR?: number
+  ) => {
     setBusyId(id);
     setInboxFeedback(null);
     try {
@@ -116,7 +134,7 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
         item: unknown;
         executionSummary?: string;
         bankLoanStatus?: 'APPROVED' | 'APPROVED_HIGHER_RATE' | 'REJECTED';
-      }>(`/inbox/${id}/respond`, { decision, mdNotes: noteInputs[id] || undefined });
+      }>(`/inbox/${id}/respond`, { decision, mdNotes: noteInputs[id] || undefined, modifiedAmountINR });
       if (res.executionSummary) {
         setInboxFeedback({
           ok: res.bankLoanStatus !== 'REJECTED',
@@ -170,8 +188,8 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
           </h1>
           <p className="text-xs opacity-85 mt-1">
             {kpis.isStartupMode
-              ? 'Starting from absolute zero: ₹0 Cash · 0 Aircraft · 0 Staff · 0 Flights. Fund your carrier and build step-by-step.'
-              : 'Click any metric card to inspect live formulas before approving autonomous officer proposals.'}
+              ? 'Starting from zero. Autopilot will arrange simulated capital, lease a starter aircraft, recruit a qualified crew and prepare safe route service.'
+              : 'Live airline operations, AI actions, finance and safety exceptions—under one executive view.'}
           </p>
         </div>
 
@@ -194,33 +212,38 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
           </button>
           <button
             onClick={onOpenBoardroom}
-            className="px-4 py-2 rounded-xl bg-[#C9A24B] text-[#280B22] font-bold inline-flex items-center gap-1.5 shadow-md hover:brightness-105 transition"
+            className="px-4 py-2 rounded-xl bg-[#C9A24B] text-[#2B0B24] font-bold inline-flex items-center gap-1.5 shadow-md hover:brightness-105 transition"
           >
             <MessageSquareMore className="w-4 h-4" /> Convene 26-Agent Boardroom
           </button>
         </div>
       </div>
 
-      {/* Founder Day-0 Startup Launchpad Checklist */}
+      {/* Autonomous startup progress and intervention path */}
       {showLaunchpad && (
         <div className="bh-card p-5 sm:p-6 border-l-4 border-l-[#C9A24B] space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-xs uppercase font-bold text-[#C9A24B] flex items-center gap-1.5">
-                <Rocket className="w-4 h-4" /> Founder Day-0 Launch Checklist
+                <Rocket className="w-4 h-4" /> Autonomous Startup Pipeline
               </div>
               <h2 className="font-heading text-2xl font-bold mt-0.5">
-                Launch Bharat Airlines From Scratch (₹0 · 0 Planes · 0 Staff)
+                {simState.autopilotEnabled ? 'AI team is preparing your airline' : 'Autopilot is paused'}
               </h2>
+              <p className="text-xs opacity-75 mt-1">
+                {simState.autopilotEnabled
+                  ? 'Synthetic funding, procurement and recruitment stay inside the simulator. Dispatch remains blocked unless all crew and safety gates pass.'
+                  : 'Resume autopilot to continue the automated funding, fleet, crew and route workflow; MD controls remain available.'}
+              </p>
             </div>
-            {kpis.cashBalanceINR === 0 && (
+            {kpis.cashBalanceINR === 0 && !simState.autopilotEnabled && (
               <button
                 onClick={() => void quickInjectSeedCapital()}
                 disabled={startupBusy}
                 className="bh-btn-primary px-4 py-2 text-xs font-bold inline-flex items-center gap-1.5"
               >
                 <Landmark className="w-3.5 h-3.5 text-[#C9A24B]" />
-                {startupBusy ? 'Injecting Capital...' : 'Quick Start: Inject ₹250 Cr Promoter Seed Equity'}
+                {startupBusy ? 'Recording simulated equity...' : 'Manual override: add ₹250 Cr simulated equity'}
               </button>
             )}
           </div>
@@ -228,45 +251,45 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
             <div className={`p-3.5 rounded-xl border ${kpis.cashBalanceINR > 0 ? 'bg-[#2D6A4F]/10 border-[#2D6A4F]/40' : 'border-[#C9A24B]/45 bg-black/[0.02]'}`}>
               <div className="font-bold flex items-center justify-between">
-                <span>1. Seed Capital</span>
+                <span>1. Simulated funding</span>
                 {kpis.cashBalanceINR > 0 ? <CheckCircle2 className="w-4 h-4 text-[#2D6A4F]" /> : <span className="text-[#C9A24B]">₹0 Now</span>}
               </div>
-              <p className="opacity-80 mt-1">Inject promoter equity or custom capital in Finance before ordering aircraft.</p>
+              <p className="opacity-80 mt-1">{kpis.cashBalanceINR > 0 ? 'Cash ledger is funded and ready for bounded startup commitments.' : 'Autopilot assesses the approved synthetic funding pool and cash reserve.'}</p>
               <button onClick={() => onNavigate?.('FINANCE')} className="mt-2.5 text-[#C9A24B] font-bold hover:underline">
-                Open Finance &amp; Equity →
+                Review Finance &amp; Equity →
               </button>
             </div>
 
             <div className={`p-3.5 rounded-xl border ${kpis.fleetCount > 0 ? 'bg-[#2D6A4F]/10 border-[#2D6A4F]/40' : 'border-[#C9A24B]/45 bg-black/[0.02]'}`}>
               <div className="font-bold flex items-center justify-between">
-                <span>2. Lease / Buy Fleet</span>
+                <span>2. Fleet procurement</span>
                 {kpis.fleetCount > 0 ? <CheckCircle2 className="w-4 h-4 text-[#2D6A4F]" /> : <span className="text-[#C9A24B]">0 Planes</span>}
               </div>
-              <p className="opacity-80 mt-1">Pick a real aircraft model (`A320neo`, `A321XLR`, `B787-9`) &amp; run AI invoice check.</p>
+              <p className="opacity-80 mt-1">AI selects a startup lease within the equity cap and protects a working-cash reserve.</p>
               <button onClick={() => onNavigate?.('FLEET')} className="mt-2.5 text-[#C9A24B] font-bold hover:underline">
-                Open Aircraft Showroom →
+                Review Fleet →
               </button>
             </div>
 
             <div className={`p-3.5 rounded-xl border ${staffCount > 0 ? 'bg-[#2D6A4F]/10 border-[#2D6A4F]/40' : 'border-[#C9A24B]/45 bg-black/[0.02]'}`}>
               <div className="font-bold flex items-center justify-between">
-                <span>3. Hire Rated Crew</span>
+                <span>3. Crew coverage</span>
                 {staffCount > 0 ? <CheckCircle2 className="w-4 h-4 text-[#2D6A4F]" /> : <span className="text-[#C9A24B]">0 Staff</span>}
               </div>
-              <p className="opacity-80 mt-1">Recruit type-rated Captains, Cabin Attendants &amp; CAR-145 Engineers.</p>
+              <p className="opacity-80 mt-1">Crew planning targets route hours, type ratings, licence/medical validity and cabin staffing.</p>
               <button onClick={() => onNavigate?.('CREW')} className="mt-2.5 text-[#C9A24B] font-bold hover:underline inline-flex items-center gap-1">
-                <UserPlus className="w-3 h-3" /> Open Crew &amp; HR →
+                <UserPlus className="w-3 h-3" /> Review Crew &amp; HR →
               </button>
             </div>
 
             <div className={`p-3.5 rounded-xl border ${kpis.totalScheduledFlights > 0 ? 'bg-[#2D6A4F]/10 border-[#2D6A4F]/40' : 'border-[#C9A24B]/45 bg-black/[0.02]'}`}>
               <div className="font-bold flex items-center justify-between">
-                <span>4. Schedule Flight #1</span>
+                <span>4. Route &amp; schedule</span>
                 {kpis.totalScheduledFlights > 0 ? <CheckCircle2 className="w-4 h-4 text-[#2D6A4F]" /> : <span className="text-[#C9A24B]">0 Flights</span>}
               </div>
-              <p className="opacity-80 mt-1">Pass safety, range, curfew &amp; FDTL checks to go live on the Customer Website.</p>
+              <p className="opacity-80 mt-1">ML ranks feasible routes, then schedules a rolling 7-day roster after safety, crew, demand and seat-quota checks pass. One flight leg is one sector; an out-and-back rotation is two sectors.</p>
               <button onClick={() => onNavigate?.('ROUTES')} className="mt-2.5 text-[#C9A24B] font-bold hover:underline inline-flex items-center gap-1">
-                <RouteIcon className="w-3 h-3" /> Open Routes &amp; Schedule →
+                <RouteIcon className="w-3 h-3" /> Review Routes &amp; Schedule →
               </button>
             </div>
           </div>
@@ -278,7 +301,7 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
           <div className="flex items-center gap-3 text-sm">
             <AlertTriangle className="w-5 h-5 text-[#8F2438] dark:text-[#EB6E82] shrink-0" />
             <div>
-              <strong>Cash Runway Warning:</strong> Cash balance ({formatINR(kpis.cashBalanceINR, true)}) is below safe minimum ({formatINR(simState.minimumCashWarningINR, true)}). Visit Finance to raise capital or adjust routes.
+              <strong>Cash Runway Warning:</strong> Cash balance ({formatINR(kpis.cashBalanceINR, true)}) is below safe minimum ({formatINR(simState.minimumCashWarningINR, true)}). {simState.autopilotEnabled ? 'Autopilot is checking capped synthetic funding capacity; review the finance ledger for each action.' : 'Autopilot is paused; visit Finance or resume automation.'}
             </div>
           </div>
         </div>
@@ -328,7 +351,7 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
             {kpis.fleetCount} Planes
           </div>
           <div className="text-[11px] opacity-75 mt-1">
-            {kpis.flightsInAirCount} airborne / {kpis.totalScheduledFlights} scheduled · {staffCount} staff
+            {kpis.flightsInAirCount} airborne / {kpis.totalScheduledFlights} flight legs in next 7 days · {staffCount} staff
           </div>
         </button>
 
@@ -401,9 +424,9 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
         </button>
 
         <div className="bh-royal-banner p-4 flex flex-col justify-between">
-          <div className="text-xs text-[#C9A24B] font-bold uppercase tracking-wider">Alerts Needing MD</div>
+          <div className="text-xs text-[#C9A24B] font-bold uppercase tracking-wider">Exceptions &amp; MD Review</div>
           <div className="text-4xl font-bold font-mono-code text-[#F6E2A8]">{kpis.pendingInboxCount}</div>
-          <div className="text-[11px] opacity-85">Agents wait for your sign-off</div>
+          <div className="text-[11px] opacity-85">Safety stops, exceptions and manual reviews</div>
         </div>
       </div>
 
@@ -412,31 +435,63 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="font-heading text-2xl font-bold flex items-center gap-2">
-              <Globe2 className="w-5 h-5 text-[#C9A24B]" /> Live CARTO Network &amp; Competitor Radar
+              <Globe2 className="w-5 h-5 text-[#C9A24B]" /> Network &amp; Simulated Flight Tracking
             </h2>
             <p className="text-xs opacity-75">
               Active Hubs: {simState.activeHubs.length > 0 ? simState.activeHubs.join(', ') : 'None Launched Yet (Select hub upon scheduling Flight #1)'}
             </p>
           </div>
-          <ProvenanceBadge type="OPEN_LIVE" />
+          <ProvenanceBadge type="SIMULATED" />
         </div>
         <LiveWorldMap
           airports={networkData.airports}
           routes={networkData.routes}
           flights={networkData.flights}
           activeHubs={simState.activeHubs}
+          simClock={simState}
           darkMode={darkMode}
         />
       </div>
 
+      <section className="bh-card p-5 space-y-3" aria-labelledby="flight-board-title">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="flight-board-title" className="font-heading text-xl font-bold">Upcoming &amp; Airborne Flights</h2>
+            <p className="text-[11px] opacity-70">Each leg is one sector; return rotations use two. Countdown follows simulator time, while the header shows current wall-clock IST.</p>
+          </div>
+          <span className="rounded-full bg-[#47143D]/10 px-2.5 py-1 text-[10px] font-semibold">
+            {flightBoard.filter((flight) => ['DEPARTED', 'IN_AIR', 'DIVERTED'].includes(flight.status)).length} airborne · {flightBoard.length} tracked
+          </span>
+        </div>
+        {flightBoard.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--bh-border)] p-4 text-xs opacity-70">
+            No active or scheduled flights are in the current tracking window.
+          </div>
+        ) : (
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+            {flightBoard.map((flight) => (
+              <article key={flight._id} className="rounded-xl border border-[var(--bh-border)] bg-[var(--bh-surface-muted)] p-3 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <strong className="font-mono-code">{flight.flightNumber}</strong>
+                  <span className="opacity-65">{flight.aircraftRegistration}</span>
+                </div>
+                <div className="text-xs font-semibold">{flight.originIata} → {flight.destinationIata}</div>
+                <FlightCountdown flight={flight} simNow={simNow} compact />
+                <div className="text-[10px] opacity-65">{flight.status.replace(/_/g, ' ')} · {flight.routeCode}</div>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
+
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        {/* MD Decision Inbox (MD Decides, AI Only Advises) */}
+        {/* Autopilot exception and MD review inbox */}
         <div className="xl:col-span-2 bh-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="font-heading text-2xl font-bold">MD Decision Inbox</h2>
+              <h2 className="font-heading text-2xl font-bold">Exceptions &amp; MD Review</h2>
               <p className="text-xs opacity-75">
-                Governance rule: AI officers only advise with Best/Worst case projections. Zero capital moves without your click.
+                Routine simulator operations run within policy. Safety holds, unusual costs, compliance flags and MD overrides stay visible here.
               </p>
             </div>
             <button onClick={onOpenBoardroom} className="bh-btn-outline px-3.5 py-2 text-xs font-semibold">
@@ -482,7 +537,13 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
 
                   <p className="text-sm opacity-90">{item.summary}</p>
 
-                  {!simpleMode && (
+                  {!simpleMode && item.actionType === 'FARE_REVIEW' && (
+                    <div className="p-2.5 rounded-xl border border-[#C9A24B]/30 bg-[#C9A24B]/10 text-xs">
+                      The model range is a fare estimate, not projected profit or booked revenue. No cash impact is assumed.
+                    </div>
+                  )}
+
+                  {!simpleMode && item.actionType !== 'FARE_REVIEW' && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
                       <div className="p-2.5 rounded-xl bg-[#2D6A4F]/10 border border-[#2D6A4F]/25">
                         <span className="opacity-70 block">Best Case Impact</span>
@@ -506,6 +567,21 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-2">
+                    {item.actionType === 'FARE_REVIEW' && (
+                      <label className="min-w-[190px] flex-1 text-[11px] font-semibold">
+                        Your fare (INR) for Change
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={modifiedFareInputs[item._id] ?? String(item.actionPayload?.proposedPriceINR ?? '')}
+                          onChange={(e) =>
+                            setModifiedFareInputs((prev) => ({ ...prev, [item._id]: e.target.value }))
+                          }
+                          className="mt-1 w-full px-3 py-2 rounded-xl border border-[#C9A24B]/35 bg-transparent text-xs"
+                        />
+                      </label>
+                    )}
                     <input
                       value={noteInputs[item._id] ?? ''}
                       onChange={(e) => setNoteInputs((prev) => ({ ...prev, [item._id]: e.target.value }))}
@@ -520,8 +596,23 @@ export const HomeCommandPage: React.FC<OverviewProps> = ({
                       <CheckCircle2 className="w-3.5 h-3.5 text-[#C9A24B]" /> Do It / Approve
                     </button>
                     <button
-                      disabled={busyId === item._id}
-                      onClick={() => void handleInboxAction(item._id, 'CHANGED')}
+                      disabled={
+                        busyId === item._id ||
+                        (item.actionType === 'FARE_REVIEW' &&
+                          (!Number.isFinite(Number(modifiedFareInputs[item._id] ?? item.actionPayload?.proposedPriceINR)) ||
+                            Number(modifiedFareInputs[item._id] ?? item.actionPayload?.proposedPriceINR) <= 0 ||
+                            Number(modifiedFareInputs[item._id] ?? item.actionPayload?.proposedPriceINR) ===
+                              item.actionPayload?.proposedPriceINR))
+                      }
+                      onClick={() =>
+                        void handleInboxAction(
+                          item._id,
+                          'CHANGED',
+                          item.actionType === 'FARE_REVIEW'
+                            ? Number(modifiedFareInputs[item._id] ?? item.actionPayload?.proposedPriceINR)
+                            : undefined
+                        )
+                      }
                       className="bh-btn-outline px-3 py-2 text-xs font-semibold inline-flex items-center gap-1"
                     >
                       <Edit3 className="w-3.5 h-3.5" /> Change It

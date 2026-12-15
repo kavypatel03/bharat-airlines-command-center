@@ -18,6 +18,9 @@ export type LedgerSubSection =
   | 'INVESTOR_SHARES'
   | 'OPERATING_EXPENSES'
   | 'SALARIES_HIRING'
+  | 'MD_COMPENSATION'
+  | 'MD_PERSONAL_DRAWS'
+  | 'FOUNDER_CONTRIBUTIONS'
   | 'FUEL_PAYMENTS'
   | 'HOTEL_TAXI_BUS'
   | 'TAXES_DUTIES'
@@ -87,6 +90,9 @@ const AuditLedgerSchema = new Schema<IAuditLedger>(
         'INVESTOR_SHARES',
         'OPERATING_EXPENSES',
         'SALARIES_HIRING',
+        'MD_COMPENSATION',
+        'MD_PERSONAL_DRAWS',
+        'FOUNDER_CONTRIBUTIONS',
         'FUEL_PAYMENTS',
         'HOTEL_TAXI_BUS',
         'TAXES_DUTIES',

@@ -5,13 +5,253 @@ import { Route } from '../models/Route.js';
 import { Aircraft } from '../models/Aircraft.js';
 import { LoanApplication, ExpenseRecord, EquityOrIpo, type ExpenseCategory } from '../models/Finance.js';
 import { AuditLedger } from '../models/AuditLedger.js';
-import { LegalCheckLog } from '../models/LegalAndAgent.js';
+import { AiAgentProfile, LegalCheckLog } from '../models/LegalAndAgent.js';
+import { Staff } from '../models/Staff.js';
+import { User } from '../models/User.js';
 import { calculateAirlineKpis } from '../engines/aviationMath.js';
 import { evaluateLoanWithAiBank } from '../engines/aiOrchestratorEngine.js';
 import { recordLedgerEntry } from '../engines/ledgerEngine.js';
+import { runMonthlyPayroll } from '../engines/financePayrollEngine.js';
 import { LEGAL_DISCLAIMER, LEGAL_RULE_LIBRARY, runLegalComplianceGatekeeper } from '../engines/legalEngine.js';
 
 export const financeAndLegalRouter = Router();
+
+financeAndLegalRouter.get('/finance/reports', async (_req, res) => {
+  const [simState, staff, financeAgents] = await Promise.all([
+    SimulationState.findOne({ key: 'GLOBAL_SIM' }).lean(),
+    Staff.find().select('employeeCode fullName role department baseIata monthlySalaryINR status').sort({ department: 1, employeeCode: 1 }).lean(),
+    AiAgentProfile.find({
+      $or: [
+        { department: { $in: ['Finance', 'Finance & Treasury'] } },
+        { agentId: { $in: ['agent-income', 'agent-expense', 'agent-payroll', 'agent-pnl'] } },
+      ],
+    })
+      .select('agentId name roleTitle tier department status lastActivitySummary activityLog')
+      .sort({ agentId: 1 })
+      .lean(),
+  ]);
+  if (!simState) {
+    res.status(404).json({ error: 'Finance reports are unavailable because simulation state is missing.' });
+    return;
+  }
+
+  const simTime = simState.simTime;
+  const monthStart = new Date(Date.UTC(simTime.getUTCFullYear(), simTime.getUTCMonth(), 1));
+  const nextMonthStart = new Date(Date.UTC(simTime.getUTCFullYear(), simTime.getUTCMonth() + 1, 1));
+  const [monthlyGroups, payrollTotals] = await Promise.all([
+    AuditLedger.aggregate([
+      {
+        $match: {
+          simDate: { $gte: monthStart, $lt: nextMonthStart },
+          direction: { $in: ['INFLOW', 'OUTFLOW'] },
+          entryNumber: { $gt: simState.ledgerStartEntryNumber ?? 0 },
+        },
+      },
+      {
+        $group: {
+          _id: {
+            direction: '$direction',
+            subSection: '$subSection',
+            category: { $ifNull: ['$expenseCategory', '$subSection'] },
+          },
+          amountINR: { $sum: '$amountINR' },
+          transactionCount: { $sum: 1 },
+        },
+      },
+    ]),
+    AuditLedger.aggregate([
+      {
+        $match: {
+          simDate: { $gte: monthStart, $lt: nextMonthStart },
+          direction: 'OUTFLOW',
+          referenceModel: 'MONTHLY_PAYROLL',
+          entryNumber: { $gt: simState.ledgerStartEntryNumber ?? 0 },
+        },
+      },
+      { $group: { _id: null, amountINR: { $sum: '$amountINR' } } },
+    ]),
+  ]);
+
+  const incomeGroups = monthlyGroups.filter(
+    (group) =>
+      group._id.direction === 'INFLOW' &&
+      !['LOANS', 'INVESTOR_SHARES', 'FOUNDER_CONTRIBUTIONS'].includes(group._id.subSection)
+  );
+  const expenseGroups = monthlyGroups.filter(
+    (group) => group._id.direction === 'OUTFLOW' && group._id.subSection !== 'MD_PERSONAL_DRAWS'
+  );
+  const incomeINR = incomeGroups.reduce((sum, group) => sum + group.amountINR, 0);
+  const expensesINR = expenseGroups.reduce((sum, group) => sum + group.amountINR, 0);
+  const payrollPaidINR = payrollTotals[0]?.amountINR ?? 0;
+  const employeePayrollINR = staff.reduce((sum, employee) => sum + employee.monthlySalaryINR, 0);
+  const mdMonthlySalaryINR = simState.mdMonthlySalaryINR ?? 0;
+  const expenseByCategory = expenseGroups
+    .map((group) => ({
+      category: group._id.category,
+      amountINR: group.amountINR,
+      transactionCount: group.transactionCount,
+    }))
+    .sort((a, b) => b.amountINR - a.amountINR);
+  const incomeBySource = incomeGroups
+    .map((group) => ({
+      source: group._id.subSection,
+      amountINR: group.amountINR,
+      transactionCount: group.transactionCount,
+    }))
+    .sort((a, b) => b.amountINR - a.amountINR);
+
+  res.json({
+    period: { month: simTime.toISOString().slice(0, 7), monthStart, nextMonthStart, simTime },
+    summary: {
+      cashBalanceINR: simState.cashBalanceINR,
+      incomeINR,
+      expensesINR,
+      profitLossINR: incomeINR - expensesINR,
+      profitMarginPct: incomeINR > 0 ? Number((((incomeINR - expensesINR) / incomeINR) * 100).toFixed(1)) : 0,
+      lifetimeRevenueINR: simState.totalRevenueINR,
+      lifetimeExpenseINR: simState.totalExpenseINR,
+    },
+    incomeBySource,
+    expenseByCategory,
+    payroll: {
+      employeeCount: staff.length,
+      employeePayrollINR,
+      mdMonthlySalaryINR,
+      monthlyTotalINR: employeePayrollINR + mdMonthlySalaryINR,
+      paidThisMonthINR: payrollPaidINR,
+      lastPayrollMonth: simState.lastPayrollMonth ?? null,
+      employees: staff,
+    },
+    financeAgents: financeAgents.map((agent) => ({
+      ...agent,
+      activityLog: agent.activityLog.slice(-3).reverse(),
+    })),
+  });
+});
+
+financeAndLegalRouter.get('/finance/md-profile', async (_req, res) => {
+  const [simState, mdUser, recordedTransactions] = await Promise.all([
+    SimulationState.findOne({ key: 'GLOBAL_SIM' }).lean(),
+    User.findOne({ role: 'MD' }).select('email fullName').lean(),
+    AuditLedger.find({
+      subSection: { $in: ['MD_COMPENSATION', 'MD_PERSONAL_DRAWS', 'FOUNDER_CONTRIBUTIONS'] },
+    })
+      .sort({ entryNumber: -1 })
+      .limit(200)
+      .lean(),
+  ]);
+  if (!simState) {
+    res.status(404).json({ error: 'MD profile is unavailable because simulation state is missing.' });
+    return;
+  }
+
+  const transactions = recordedTransactions.filter(
+    (entry) => entry.entryNumber > (simState.ledgerStartEntryNumber ?? 0)
+  );
+  const foundedAt = simState.companyFoundedAt ?? simState.createdAt ?? simState.simTime;
+  const foundedDay = Date.UTC(foundedAt.getUTCFullYear(), foundedAt.getUTCMonth(), foundedAt.getUTCDate());
+  const currentSimDay = Date.UTC(simState.simTime.getUTCFullYear(), simState.simTime.getUTCMonth(), simState.simTime.getUTCDate());
+  const currentDayNumber = Math.max(1, Math.floor((currentSimDay - foundedDay) / 86_400_000) + 1);
+  const salaryReceivedINR = transactions
+    .filter((entry) => entry.subSection === 'MD_COMPENSATION' && entry.direction === 'OUTFLOW')
+    .reduce((sum, entry) => sum + entry.amountINR, 0);
+  const personalDrawsINR = transactions
+    .filter((entry) => entry.subSection === 'MD_PERSONAL_DRAWS')
+    .reduce((sum, entry) => sum + entry.amountINR, 0);
+  const personalContributionsINR = transactions
+    .filter((entry) => entry.subSection === 'FOUNDER_CONTRIBUTIONS')
+    .reduce((sum, entry) => sum + entry.amountINR, 0);
+
+  res.json({
+    md: { fullName: mdUser?.fullName ?? 'Managing Director & CEO', email: mdUser?.email ?? '' },
+    companyFoundedAt: foundedAt,
+    currentSimulationTime: simState.simTime,
+    currentDayNumber,
+    cashBalanceINR: simState.cashBalanceINR,
+    mdMonthlySalaryINR: simState.mdMonthlySalaryINR ?? 0,
+    lastPayrollMonth: simState.lastPayrollMonth ?? null,
+    salaryReceivedINR,
+    personalDrawsINR,
+    personalContributionsINR,
+    transactions,
+  });
+});
+
+financeAndLegalRouter.patch('/finance/md-profile/salary', async (req, res) => {
+  const amountINR = Number(req.body?.monthlySalaryINR);
+  if (!Number.isSafeInteger(amountINR) || amountINR < 0) {
+    res.status(400).json({ error: 'Monthly MD salary must be a non-negative whole number of INR.' });
+    return;
+  }
+  const simState = await SimulationState.findOneAndUpdate(
+    { key: 'GLOBAL_SIM' },
+    { $set: { mdMonthlySalaryINR: amountINR } },
+    { returnDocument: 'after', runValidators: true }
+  ).select('mdMonthlySalaryINR lastPayrollMonth');
+  if (!simState) {
+    res.status(404).json({ error: 'Cannot update MD salary because simulation state is missing.' });
+    return;
+  }
+  res.json({ mdMonthlySalaryINR: simState.mdMonthlySalaryINR, lastPayrollMonth: simState.lastPayrollMonth });
+});
+
+financeAndLegalRouter.post('/finance/md-profile/transactions', async (req, res) => {
+  const { kind, reason } = req.body as { kind?: string; amountINR?: number; reason?: string };
+  const amountINR = Number(req.body?.amountINR);
+  if (!['PERSONAL_CONTRIBUTION', 'PERSONAL_DRAW'].includes(kind ?? '')) {
+    res.status(400).json({ error: 'Transaction kind must be PERSONAL_CONTRIBUTION or PERSONAL_DRAW.' });
+    return;
+  }
+  if (!Number.isSafeInteger(amountINR) || amountINR <= 0 || !reason?.trim() || reason.trim().length > 300) {
+    res.status(400).json({ error: 'Enter a positive whole-rupee amount and a reason of 1–300 characters.' });
+    return;
+  }
+
+  const [simState, mdUser] = await Promise.all([
+    SimulationState.findOne({ key: 'GLOBAL_SIM' }),
+    User.findOne({ role: 'MD' }).select('fullName').lean(),
+  ]);
+  if (!simState) {
+    res.status(404).json({ error: 'Cannot record MD transaction because simulation state is missing.' });
+    return;
+  }
+  const isContribution = kind === 'PERSONAL_CONTRIBUTION';
+  if (!isContribution && simState.cashBalanceINR < amountINR) {
+    res.status(409).json({ error: 'The company does not have enough available cash for this personal draw.' });
+    return;
+  }
+
+  const entry = await recordLedgerEntry({
+    actorType: 'MD',
+    actorName: mdUser?.fullName ?? 'Managing Director & CEO',
+    section: 'FINANCE',
+    subSection: isContribution ? 'FOUNDER_CONTRIBUTIONS' : 'MD_PERSONAL_DRAWS',
+    direction: isContribution ? 'INFLOW' : 'OUTFLOW',
+    amountINR,
+    vendorOrCounterparty: isContribution ? 'MD personal funds' : 'MD owner distribution',
+    reason: reason.trim(),
+    mdDecision: 'SELF_EXECUTED',
+    approverLevel: 'MD_CEO',
+    resultSummary: isContribution
+      ? 'Founder funds recorded as contributed equity, not operating revenue.'
+      : 'MD personal draw recorded as an owner distribution, not an operating expense.',
+  });
+  if (isContribution) {
+    await SimulationState.updateOne({ _id: simState._id }, { $inc: { startingCapitalINR: amountINR } });
+  }
+  res.status(201).json({ entry });
+});
+
+financeAndLegalRouter.post('/finance/payroll/run', async (_req, res) => {
+  const simState = await SimulationState.findOne({ key: 'GLOBAL_SIM' }).select('simTime');
+  if (!simState) {
+    res.status(404).json({ error: 'Cannot run payroll because simulation state is missing.' });
+    return;
+  }
+  const payrollMonth = simState.simTime.toISOString().slice(0, 7);
+  const payroll = await runMonthlyPayroll(simState.simTime, payrollMonth);
+  res.json({ payroll });
+});
 
 // Module F: Finance Dashboard & Unit Economics (SLF, CASK, RASK, Yield, Break-Even LF)
 financeAndLegalRouter.get('/finance/dashboard', async (_req, res) => {
@@ -97,7 +337,7 @@ financeAndLegalRouter.get('/finance/dashboard', async (_req, res) => {
     loans,
     expenses,
     equityRounds,
-    recentFinanceLedger: ledger,
+    recentFinanceLedger: ledger.filter((entry) => entry.entryNumber > (simState?.ledgerStartEntryNumber ?? 0)),
   });
 });
 
@@ -188,17 +428,33 @@ financeAndLegalRouter.post('/finance/loans/apply', async (req, res) => {
     aiAdviceSnapshot?: { agentName: string; suggestedAmountINR: number; riskNote: string };
   };
 
-  if (!requestedAmountINR || requestedAmountINR <= 0 || !purpose) {
-    res.status(400).json({ error: 'Loan amount and business purpose are required' });
+  if (
+    !Number.isSafeInteger(requestedAmountINR) ||
+    requestedAmountINR < 100_000 ||
+    !Number.isInteger(tenureMonths) ||
+    tenureMonths < 6 ||
+    tenureMonths > 240 ||
+    typeof purpose !== 'string' ||
+    !purpose.trim() ||
+    purpose.trim().length > 240 ||
+    typeof collateralOffered !== 'string' ||
+    !collateralOffered.trim() ||
+    collateralOffered.length > 240 ||
+    typeof mdPitchExplanation !== 'string' ||
+    mdPitchExplanation.length > 1000
+  ) {
+    res.status(400).json({
+      error: 'Provide a whole-rupee loan request of at least ₹1 lakh, a 6–240 month term, and valid purpose, collateral, and pitch details.',
+    });
     return;
   }
 
   const result = await evaluateLoanWithAiBank({
     requestedAmountINR,
     tenureMonths,
-    purpose,
-    collateralOffered,
-    mdPitchExplanation,
+    purpose: purpose.trim(),
+    collateralOffered: collateralOffered.trim(),
+    mdPitchExplanation: mdPitchExplanation.trim(),
     aiAdviceSnapshot,
   });
   res.status(201).json(result);
@@ -358,6 +614,10 @@ financeAndLegalRouter.get('/finance/subsections/:subSection', async (req, res) =
   const subSection = req.params.subSection.toUpperCase();
   const { dateFrom, dateTo, search, format } = req.query as Record<string, string | undefined>;
   const filter: Record<string, unknown> = { subSection };
+  const simState = await SimulationState.findOne({ key: 'GLOBAL_SIM' }).select('ledgerStartEntryNumber').lean();
+  if (simState) {
+    filter.entryNumber = { $gt: simState.ledgerStartEntryNumber ?? 0 };
+  }
   if (dateFrom || dateTo) {
     filter.simDate = {
       ...(dateFrom ? { $gte: new Date(dateFrom) } : {}),

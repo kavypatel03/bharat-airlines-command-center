@@ -4,6 +4,7 @@ import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'rec
 import { apiGet, apiPost, formatINR } from '../api/client.js';
 import { TermTooltip } from '../components/AviationUi.js';
 import { AIRCRAFT_MEDIA_CATALOG, getAircraftPhoto } from '../config/aircraftMedia.js';
+import { FlightCountdown, useSimulatedNow, type SimClock, type TrackedFlight } from '../components/FlightTracking.js';
 
 interface AircraftItem {
   _id: string;
@@ -63,10 +64,50 @@ interface AdvisorQuote {
   };
 }
 
-export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: boolean; onGoFinance?: () => void }> = ({
+interface DeploymentPlan {
+  aircraftId: string;
+  registration: string;
+  modelCode: string;
+  hubIata: string;
+  hubActivationRequired: boolean;
+  status: 'PROPOSED' | 'NO_FEASIBLE_ROUTE';
+  selectedRoute: {
+    routeCode: string;
+    destinationIata: string;
+    weeklyRoundTrips: number;
+    predictedLoadFactorPct: number;
+    loadFactorRangePct: { worst: number; best: number };
+    modelSource: string;
+    crewRequirements: Array<{
+      role: string;
+      required: number;
+      qualifiedAvailable: number;
+      shortfall: number;
+    }>;
+  } | null;
+  reason?: string;
+}
+
+interface DeploymentProposal {
+  _id: string;
+  inboxCode: string;
+  title: string;
+  status: string;
+  actionPayload: { plan: DeploymentPlan };
+}
+
+export const FleetPage: React.FC<{
+  onRefreshGlobal: () => void;
+  simpleMode: boolean;
+  onGoFinance?: () => void;
+  flights: TrackedFlight[];
+  simClock?: SimClock;
+}> = ({
   onRefreshGlobal,
   simpleMode,
   onGoFinance,
+  flights,
+  simClock,
 }) => {
   const [fleet, setFleet] = useState<AircraftItem[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
@@ -80,10 +121,16 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
   const [quote, setQuote] = useState<AdvisorQuote | null>(null);
   const [msg, setMsg] = useState('');
   const [errMsg, setErrMsg] = useState('');
+  const [deploymentProposals, setDeploymentProposals] = useState<DeploymentProposal[]>([]);
+  const simNow = useSimulatedNow(simClock);
 
   const load = async () => {
-    const res = await apiGet<{ fleet: AircraftItem[] }>('/fleet');
+    const [res, deploymentRes] = await Promise.all([
+      apiGet<{ fleet: AircraftItem[] }>('/fleet'),
+      apiGet<{ proposals: DeploymentProposal[] }>('/fleet/deployment-plans'),
+    ]);
     setFleet(res.fleet);
+    setDeploymentProposals(deploymentRes.proposals);
     if (res.fleet.length === 0) {
       setSelectedId('');
     } else if (!selectedId || !res.fleet.some((a) => a._id === selectedId)) {
@@ -96,6 +143,12 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
   }, []);
 
   const selected = fleet.find((f) => f._id === selectedId) ?? fleet[0];
+  const selectedFlights = selected
+    ? flights
+        .filter((flight) => flight.aircraftId === selected._id && !['LANDED', 'CANCELLED'].includes(flight.status))
+        .sort((a, b) => new Date(a.estimatedDeparture).getTime() - new Date(b.estimatedDeparture).getTime())
+        .slice(0, 8)
+    : [];
   const activeVisualSpec = AIRCRAFT_MEDIA_CATALOG[modelCode] ?? AIRCRAFT_MEDIA_CATALOG.A320neo;
 
   const runAdvisorQuote = async () => {
@@ -114,14 +167,25 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
     setErrMsg('');
     setMsg('');
     try {
-      const res = await apiPost<{ acquiredPlanes: Array<{ registration: string }> }>('/fleet/acquire', {
+      const res = await apiPost<{
+        acquiredPlanes: Array<{ registration: string }>;
+        deploymentPlans: DeploymentPlan[];
+      }>('/fleet/acquire', {
         modelCode,
         quantity: qty,
         acquisitionMode: acqMode,
         hubIata,
         useCheaperVendors,
       });
-      setMsg(`Order executed! Delivered ${res.acquiredPlanes.map((p) => p.registration).join(', ')} (${modelCode}) stationed at ${hubIata}.`);
+      const routePlans = res.deploymentPlans
+        .filter((plan) => plan.selectedRoute)
+        .map((plan) => `${plan.registration}: ${plan.selectedRoute!.routeCode} (${plan.selectedRoute!.predictedLoadFactorPct}% ML load estimate)`);
+      const noRoutePlans = res.deploymentPlans.filter((plan) => !plan.selectedRoute);
+      setMsg(
+        `Order executed! Delivered ${res.acquiredPlanes.map((p) => p.registration).join(', ')} (${modelCode}) stationed at ${hubIata}. ${
+          routePlans.length ? `ML deployment plans: ${routePlans.join('; ')}. Enabled autopilot executes plans that pass cash, crew, and safety checks; otherwise they remain for MD review.` : ''
+        } ${noRoutePlans.length ? noRoutePlans.map((plan) => `${plan.registration}: ${plan.reason}`).join(' ') : ''}`
+      );
       setTab('OVERVIEW');
       await load();
       onRefreshGlobal();
@@ -162,7 +226,7 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
               key={t}
               onClick={() => setTab(t)}
               className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
-                tab === t ? 'bg-[#C9A24B] text-[#280B22] shadow-md' : 'bg-white/10 text-[#F8F3E8] hover:bg-white/20'
+                tab === t ? 'bg-[#C9A24B] text-[#2B0B24] shadow-md' : 'bg-white/10 text-[#F8F3E8] hover:bg-white/20'
               }`}
             >
               {t === 'OVERVIEW' ? 'Active Hangar & Wear' : t === 'BUY_LEASE' ? 'Buy / Lease Showroom' : 'CAR-145 & Retirement'}
@@ -188,6 +252,52 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
         </div>
       )}
 
+      {deploymentProposals.length > 0 && (
+        <section className="bh-card p-4 sm:p-5 space-y-3" aria-labelledby="fleet-deployment-title">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 id="fleet-deployment-title" className="font-heading text-xl font-bold">AI Route &amp; Crew Deployment Plans</h2>
+              <p className="text-xs opacity-75">ML-ranked and range/slot-screened. Enabled autopilot executes plans only after cash, qualified-crew, and safety gates pass; paused or blocked plans stay visible for MD review.</p>
+            </div>
+            <span className="text-[10px] uppercase tracking-wider font-bold text-[#C9A24B]">Decision Inbox linked</span>
+          </div>
+          <div className="grid gap-3 lg:grid-cols-2">
+            {deploymentProposals.map((proposal) => {
+              const plan = proposal.actionPayload.plan;
+              const route = plan.selectedRoute;
+              return (
+                <article key={proposal._id} className="rounded-xl border border-[#C9A24B]/35 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-semibold text-sm">{plan.registration} · {route?.routeCode ?? 'No feasible route'}</h3>
+                    <span className="rounded-full bg-black/5 dark:bg-white/10 px-2 py-1 text-[10px] font-bold">{proposal.status.replaceAll('_', ' ')}</span>
+                  </div>
+                  {route ? (
+                    <>
+                      <p className="text-xs opacity-80">
+                        {route.weeklyRoundTrips} round trips/week · {route.predictedLoadFactorPct}% predicted load
+                        ({route.loadFactorRangePct.worst}–{route.loadFactorRangePct.best}%) · {route.modelSource}
+                      </p>
+                      {plan.hubActivationRequired && <p className="text-[11px] font-semibold text-[#8F2438] dark:text-[#EB6E82]">MD approval will also activate {plan.hubIata} as a hub (within the 3-hub limit).</p>}
+                      <div className="flex flex-wrap gap-1.5">
+                        {route.crewRequirements.map((need) => (
+                          <span key={need.role} className={`rounded-md px-2 py-1 text-[10px] ${need.shortfall ? 'bg-[#8F2438]/10 text-[#8F2438] dark:text-[#EB6E82]' : 'bg-[#2D6A4F]/10 text-[#2D6A4F]'}`}>
+                            {need.role.replaceAll('_', ' ')}: {need.qualifiedAvailable}/{need.required}{need.shortfall ? ` · gap ${need.shortfall}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                      <p className="text-[10px] opacity-70">Approve from the MD Inbox to run final rest, licence, medical, route and aircraft checks and schedule the first rested round trip.</p>
+                    </>
+                  ) : (
+                    <p className="text-xs opacity-80">{plan.reason ?? 'No route recommendation is available.'}</p>
+                  )}
+                  <span className="text-[10px] opacity-60">Inbox {proposal.inboxCode}</span>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {tab === 'OVERVIEW' && (
         fleet.length === 0 ? (
           <div className="space-y-6">
@@ -208,9 +318,9 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
               {Object.values(AIRCRAFT_MEDIA_CATALOG).map((item) => (
                 <div key={item.modelCode} className="bh-card overflow-hidden flex flex-col justify-between">
                   <div>
-                    <div className="relative h-32 bg-[#2B0B24]">
+                    <div className="relative h-32 bg-[#1A0616]">
                       <img src={item.photoUrl} alt={item.modelCode} className="w-full h-full object-cover" />
-                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-[#2B0B24]/85 text-[#F6E2A8] text-[10px] font-bold">
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-[#1A0616]/85 text-[#F6E2A8] text-[10px] font-bold">
                         {item.category}
                       </span>
                     </div>
@@ -277,12 +387,12 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
             {selected && (
               <div className="lg:col-span-2 bh-card overflow-hidden space-y-5 pb-6">
                 {/* Real Aircraft Flight Banner Photo */}
-                <div className="relative h-56 sm:h-64 bg-[#2B0B24] overflow-hidden">
+                <div className="relative h-56 sm:h-64 bg-[#1A0616] overflow-hidden">
                   <img src={getAircraftPhoto(selected.modelCode)} alt={selected.modelCode} className="w-full h-full object-cover" />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#280B22] via-[#280B22]/35 to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#47143D] via-[#47143D]/35 to-transparent" />
                   <div className="absolute bottom-4 left-6 right-6 flex flex-wrap items-end justify-between gap-3 text-[#F8F3E8]">
                     <div>
-                      <span className="px-2.5 py-0.5 rounded-full bg-[#C9A24B] text-[#280B22] text-[10px] font-bold uppercase">
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#C9A24B] text-[#2B0B24] text-[10px] font-bold uppercase">
                         {selected.acquisitionMode} · Stationed {selected.currentLocationIata}
                       </span>
                       <h2 className="font-heading text-3xl font-bold mt-1">
@@ -316,6 +426,29 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
                       <strong className="font-mono-code text-sm">{formatINR(selected.maintenance.lostRevenueDuringGroundINR, true)}</strong>
                     </div>
                   </div>
+
+                  <section className="rounded-xl border border-[var(--bh-border)] p-3.5 space-y-2" aria-label="Aircraft flight rotation">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[#C9A24B]">Flight rotation &amp; status</h3>
+                      <span className="text-[10px] opacity-65">Simulator time</span>
+                    </div>
+                    {selectedFlights.length === 0 ? (
+                      <p className="text-xs opacity-70">No scheduled flight legs are available for this aircraft.</p>
+                    ) : (
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {selectedFlights.map((flight) => (
+                          <article key={flight._id} className="rounded-lg bg-[var(--bh-surface-muted)] p-2.5 space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <strong className="font-mono-code">{flight.flightNumber} · {flight.routeCode}</strong>
+                              <span className="text-[10px] opacity-70">{flight.status.replace(/_/g, ' ')}</span>
+                            </div>
+                            <div className="text-[11px]">{flight.originIata} → {flight.destinationIata}</div>
+                            <FlightCountdown flight={flight} simNow={simNow} compact />
+                          </article>
+                        ))}
+                      </div>
+                    )}
+                  </section>
 
                   {!simpleMode && (
                     <>
@@ -384,7 +517,7 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
                       : 'border-[#C9A24B]/30 hover:border-[#C9A24B]'
                   }`}
                 >
-                  <div className="relative h-28 bg-[#2B0B24]">
+                  <div className="relative h-28 bg-[#1A0616]">
                     <img src={item.photoUrl} alt={item.modelCode} className="w-full h-full object-cover" />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/75 to-transparent" />
                     <span className="absolute bottom-2 left-2.5 text-[#F6E2A8] font-bold text-xs">{item.modelCode}</span>
@@ -406,9 +539,9 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
 
           {/* Selected Real Flight Showcase + Configurator */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center p-4 rounded-2xl border border-[#C9A24B]/40 bg-black/[0.02] dark:bg-white/[0.03]">
-            <div className="lg:col-span-5 rounded-2xl overflow-hidden relative h-52 bg-[#2B0B24]">
+            <div className="lg:col-span-5 rounded-2xl overflow-hidden relative h-52 bg-[#1A0616]">
               <img src={activeVisualSpec.photoUrl} alt={activeVisualSpec.modelCode} className="w-full h-full object-cover" />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#280B22]/90 via-transparent to-transparent" />
+              <div className="absolute inset-0 bg-gradient-to-t from-[#47143D]/90 via-transparent to-transparent" />
               <div className="absolute bottom-3 left-4 right-4 text-[#F8F3E8]">
                 <div className="text-[10px] font-bold uppercase text-[#C9A24B]">
                   {activeVisualSpec.manufacturer} · {activeVisualSpec.engine}
@@ -524,9 +657,9 @@ export const FleetPage: React.FC<{ onRefreshGlobal: () => void; simpleMode: bool
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {fleet.map((ac) => (
               <div key={ac._id} className="bh-card overflow-hidden space-y-3 text-xs pb-5">
-                <div className="relative h-32 bg-[#2B0B24]">
+                <div className="relative h-32 bg-[#1A0616]">
                   <img src={getAircraftPhoto(ac.modelCode)} alt={ac.modelCode} className="w-full h-full object-cover" />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#280B22]/90 to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#47143D]/90 to-transparent" />
                   <div className="absolute bottom-2.5 left-4 right-4 flex items-center justify-between text-[#F8F3E8]">
                     <span className="font-bold text-sm">{ac.registration} · {ac.modelCode} ({ac.ageYears} yrs)</span>
                     <TermTooltip term="CAR-145">{ac.status}</TermTooltip>
